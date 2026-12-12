@@ -14,7 +14,8 @@
 //! edges.
 //!
 //! **Pipeline.**
-//!   1. Elevation = Sobel gradient magnitude (the existing [`EdgeMap`]), with
+//!   1. Elevation = Sobel gradient magnitude (the existing
+//!      [`EdgeMap`](crate::edge_detector::EdgeMap)), with
 //!      magnitudes below `min_edge` flattened to 0 so weak gradients
 //!      don't shatter a surface into thousands of basins.
 //!   2. Seeds = connected plateaus that are local minima of the elevation
