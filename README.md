@@ -2,7 +2,7 @@
 
 **img2svg** is a fast, pure-Rust library, CLI tool, and MCP server that converts raster images (PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, and more) into clean, scalable SVG vector graphics. It uses cubic Bézier curves, edge-aware k-means quantization, Sobel edge detection, marching-squares contour tracing, and Potrace-style path optimization to produce compact, smooth vectors — ideal for logos, icons, illustrations, line art, and photos.
 
-[![Tests](https://img.shields.io/badge/tests-535%20passing-brightgreen)](https://github.com/yingkitw/img2svg)
+[![Tests](https://img.shields.io/badge/tests-555%20passing-brightgreen)](https://github.com/yingkitw/img2svg)
 [![crates.io](https://img.shields.io/crates/v/img2svg.svg)](https://crates.io/crates/img2svg)
 [![docs.rs](https://img.shields.io/docsrs/img2svg)](https://docs.rs/img2svg)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -80,7 +80,7 @@ Converting raster images to vector format is essential for:
 ### Key Advantages
 
 1. **Cubic Bézier Curves**: Smooth curves via least-squares fitting with Newton-Raphson reparameterization
-2. **Edge-Aware Quantization**: K-means++ with perceptual color distance and Sobel edge detection
+2. **Edge-Aware Quantization**: K-means++ with perceptual color distance and Sobel edge detection — or edge-aware watershed segmentation (`--watershed`) for fewer, cleaner paths on detailed images
 3. **Sub-pixel Accuracy**: Marching squares contour extraction with corner-aware path splitting
 4. **Smart SVG Output**: `L` for lines, `C` for curves, collinear merge, thin stripe fast path
 5. **Original Color Recoloring**: Regions recolored from original image for richer photo fidelity
@@ -108,6 +108,7 @@ Converting raster images to vector format is essential for:
 - **Pure Rust, zero external dependencies** for vectorization — no C/C++ toolchain required
 - **Three interfaces from one crate**: CLI, library API, and Model Context Protocol (MCP) server
 - **Full-color vectorization** with k-means++ palette quantization and Sobel edge detection
+- **Two segmentation modes**: global k-means (default) or edge-aware watershed (`--segmentation watershed`) that floods the gradient map into edge-aligned regions for cleaner paths on detailed images
 - **Two pipelines**: enhanced cubic-Bézier (default) and legacy line-segment (`--original`)
 - **Smart presets** for common use cases: `--preset logo`, `--preset photo`, `--preset icon`
 - **Stroke tracing** for line art (`--centerline`) and logo fill/stroke separation (`--logo-mode`)
@@ -129,7 +130,7 @@ Converting raster images to vector format is essential for:
 | **Default pipeline** | Cubic Bézier with edge-aware quantization |
 | **CLI binary** | `img2svg` |
 | **MCP binary** | `img2svg-mcp` |
-| **Test count** | 535 passing (`cargo test --features mcp` for the MCP binary tests) |
+| **Test count** | 555 passing (`cargo test --features mcp` for the MCP binary tests) |
 | **Performance** | ~60–70 ms for a 512×512 image (release build) |
 | **Default max dimension** | 4096 px (auto-resizes larger images) |
 
@@ -587,8 +588,8 @@ img2svg uses a sophisticated multi-stage pipeline (default Bézier pipeline):
 
 1. **LUT Bilateral Filter**: Fast edge-preserving blur with precomputed range-weight LUT (two-pass for photos)
 2. **Edge Detection**: Sobel gradient for edge-aware quantization boundaries
-3. **Color Quantization**: K-means++ initialization + k-means refinement with perceptual color distance
-4. **Majority-Vote Smoothing**: Edge-aware smoothing merges thin artifacts (adaptive: 4 passes for graphics, 2 for photos)
+3. **Color Quantization**: K-means++ initialization + k-means refinement with perceptual color distance — or `watershed::quantize_watershed` with `--segmentation watershed`: plateau-aware flood of the Sobel gradient map into edge-aligned regions, border snap to the color edge, thin-structure carve, then tone clustering (fewer paths on detailed images; skips majority-vote smoothing)
+4. **Majority-Vote Smoothing**: Edge-aware smoothing merges thin artifacts (adaptive: 4 passes for graphics, 2 for photos; skipped for watershed, whose regions are already edge-aligned)
 5. **Original Recoloring**: Each quantized region recolored from original image pixels — `mean` (default), `median`, or `mode` via `--recolor-mode` — for richer fidelity (median/mode avoid muddy averages in flat-color graphics)
 6. **Contour Tracing**: Marching squares on per-color binary masks produces sub-pixel-accurate boundaries
 7. **Thin Stripe Fast Path**: Contours < 2px → direct SVG rectangles (preserves line patterns)
@@ -658,6 +659,7 @@ img2svg -i photo.jpg -o photo.svg --preprocess -c 12 -t 0.15 -s 3
 - Medium colors (16-32)
 - Medium smoothing (4-6)
 - Default threshold (0.1)
+- For dense/detail-heavy art, `--watershed` (or `--segmentation watershed`) yields fewer, cleaner paths — measured ~30% fewer paths and ~40% smaller SVG on the `very_complex.png` fixture
 
 ### For Clip Art
 - Fewer colors (4-8)
@@ -716,3 +718,4 @@ Apache License 2.0 - see [LICENSE](LICENSE) for details.
 - Median-cut algorithm: Paul Heckbert (1980)
 - Marching squares: William E. Lorensen (1987)
 - RDP algorithm: Ramer & Douglas & Peucker (1972-1973)
+- Watershed segmentation: ported from the svgar project's `watershed.ts` (Meyer-style priority flooding)
