@@ -94,10 +94,10 @@ fn bilateral_filter(
     let lut_size: usize = 256;
     let bin_scale = 195075.0 / lut_size as f64;
     let mut range_lut = vec![0u32; lut_size];
-    for i in 0..lut_size {
+    for (i, slot) in range_lut.iter_mut().enumerate() {
         let dist = i as f64 * bin_scale;
         let weight = (-dist / range_denom).exp();
-        range_lut[i] = (weight * 1024.0) as u32; // fixed-point 10-bit
+        *slot = (weight * 1024.0) as u32; // fixed-point 10-bit
     }
 
     let mut output = vec![RGBA8::new(0, 0, 0, 255); pixels.len()];
@@ -140,9 +140,9 @@ fn bilateral_filter(
 
             if sum_w > 0 {
                 output[ci] = RGBA8::new(
-                    (sum_r / sum_w) as u8,
-                    (sum_g / sum_w) as u8,
-                    (sum_b / sum_w) as u8,
+                    sum_r.checked_div(sum_w).unwrap_or(0) as u8,
+                    sum_g.checked_div(sum_w).unwrap_or(0) as u8,
+                    sum_b.checked_div(sum_w).unwrap_or(0) as u8,
                     pixels[ci].a,
                 );
             } else {

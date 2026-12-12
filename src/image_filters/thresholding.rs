@@ -18,8 +18,8 @@ impl OtsuThreshold {
         let total = image_data.pixels.len();
 
         let mut sum = 0u64;
-        for i in 0..256 {
-            sum += i as u64 * histogram[i] as u64;
+        for (i, &count) in histogram.iter().enumerate() {
+            sum += i as u64 * count as u64;
         }
 
         let mut sum_b = 0u64;
@@ -27,8 +27,8 @@ impl OtsuThreshold {
         let mut max_variance = 0.0;
         let mut threshold = 0u8;
 
-        for i in 0..256 {
-            w_b += histogram[i] as u64;
+        for (i, &count) in histogram.iter().enumerate() {
+            w_b += count as u64;
             if w_b == 0 {
                 continue;
             }
@@ -38,7 +38,7 @@ impl OtsuThreshold {
                 break;
             }
 
-            sum_b += i as u64 * histogram[i] as u64;
+            sum_b += i as u64 * count as u64;
 
             let m_b = sum_b as f64 / w_b as f64;
             let m_f = ((sum - sum_b) as f64) / w_f as f64;
@@ -195,16 +195,16 @@ impl SmartThreshold {
         let mean_total = total_gray as f64 / total as f64;
 
         let mut sum = 0u64;
-        for i in 0..256 {
-            sum += i as u64 * histogram[i] as u64;
+        for (i, &count) in histogram.iter().enumerate() {
+            sum += i as u64 * count as u64;
         }
 
         let mut sum_b = 0u64;
         let mut w_b = 0u64;
         let mut max_variance = 0.0;
 
-        for i in 0..256 {
-            w_b += histogram[i] as u64;
+        for (i, &count) in histogram.iter().enumerate() {
+            w_b += count as u64;
             if w_b == 0 {
                 continue;
             }
@@ -212,7 +212,7 @@ impl SmartThreshold {
             if w_f == 0 {
                 break;
             }
-            sum_b += i as u64 * histogram[i] as u64;
+            sum_b += i as u64 * count as u64;
             let m_b = sum_b as f64 / w_b as f64;
             let m_f = ((sum - sum_b) as f64) / w_f as f64;
             let variance =
@@ -224,12 +224,12 @@ impl SmartThreshold {
 
         // Total variance
         let mut total_variance = 0.0;
-        for i in 0..256 {
-            if histogram[i] == 0 {
+        for (i, &count) in histogram.iter().enumerate() {
+            if count == 0 {
                 continue;
             }
             let diff = i as f64 - mean_total;
-            total_variance += (histogram[i] as f64 / total as f64) * diff * diff;
+            total_variance += (count as f64 / total as f64) * diff * diff;
         }
 
         let separability = if total_variance > 1e-6 {

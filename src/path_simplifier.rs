@@ -210,11 +210,11 @@ pub fn smooth_with_corners(
         let mut sum_y = 0.0;
         let mut sum_w = 0.0;
 
-        for j in start..end {
+        for (j, pt) in points.iter().enumerate().take(end).skip(start) {
             let wi = (j as isize - i as isize + half as isize) as usize;
             let w = if wi < weights.len() { weights[wi] } else { 0.0 };
-            sum_x += points[j].x * w;
-            sum_y += points[j].y * w;
+            sum_x += pt.x * w;
+            sum_y += pt.y * w;
             sum_w += w;
         }
 

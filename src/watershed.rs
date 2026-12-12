@@ -111,14 +111,14 @@ pub fn watershed_flood(
     let mut comp_of = vec![0u32; n];
     let mut root_to_comp: HashMap<u32, u32> = HashMap::new();
     let mut rep_of: Vec<u32> = Vec::new();
-    for i in 0..n {
+    for (i, slot) in comp_of.iter_mut().enumerate() {
         let root = find(&mut parent, i as u32);
         let comp = *root_to_comp.entry(root).or_insert_with(|| {
             let id = rep_of.len() as u32;
             rep_of.push(i as u32);
             id
         });
-        comp_of[i] = comp;
+        *slot = comp;
     }
     let comp_count = rep_of.len();
 
@@ -424,10 +424,10 @@ fn region_modal_colors(labels: &[i32], region_count: usize, pixels: &[RGBA8]) ->
             RGBA8::new(255, 255, 255, 255)
         } else {
             RGBA8::new(
-                (sr / sn) as u8,
-                (sg / sn) as u8,
-                (sb / sn) as u8,
-                (sa / sn) as u8,
+                sr.checked_div(sn).unwrap_or(0) as u8,
+                sg.checked_div(sn).unwrap_or(0) as u8,
+                sb.checked_div(sn).unwrap_or(0) as u8,
+                sa.checked_div(sn).unwrap_or(0) as u8,
             )
         });
     }
@@ -498,8 +498,8 @@ fn merge_similar_clusters(
             let ci = cluster_color(
                 &cluster_area, &cluster_r, &cluster_g, &cluster_b, &cluster_a, i,
             );
-            for j in (i + 1)..cluster_count {
-                if !alive[j] {
+            for (j, &j_alive) in alive.iter().enumerate().skip(i + 1) {
+                if !j_alive {
                     continue;
                 }
                 let cj = cluster_color(

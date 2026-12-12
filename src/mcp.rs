@@ -975,21 +975,17 @@ impl Img2SvgMcpServer {
         let stdout = io::stdout();
         let mut stdout_lock = stdout.lock();
 
-        for line in stdin.lock().lines() {
-            if let Ok(json_str) = line {
-                if let Ok(req) = serde_json::from_str::<McpRequest>(&json_str) {
-                    let response = match req.kind {
-                        RequestKind::Initialize { id, params } => {
-                            self.handle_initialize(params, id)
-                        }
-                        RequestKind::ToolsList { id } => self.handle_tools_list(id),
-                        RequestKind::ToolsCall { id, params } => self.handle_tools_call(params, id),
-                    };
+        for line in stdin.lock().lines().map_while(Result::ok) {
+            if let Ok(req) = serde_json::from_str::<McpRequest>(&line) {
+                let response = match req.kind {
+                    RequestKind::Initialize { id, params } => self.handle_initialize(params, id),
+                    RequestKind::ToolsList { id } => self.handle_tools_list(id),
+                    RequestKind::ToolsCall { id, params } => self.handle_tools_call(params, id),
+                };
 
-                    if let Ok(response_json) = serde_json::to_string(&response) {
-                        writeln!(stdout_lock, "{}", response_json).ok();
-                        stdout_lock.flush().ok();
-                    }
+                if let Ok(response_json) = serde_json::to_string(&response) {
+                    writeln!(stdout_lock, "{}", response_json).ok();
+                    stdout_lock.flush().ok();
                 }
             }
         }

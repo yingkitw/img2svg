@@ -16,7 +16,8 @@ pub fn detect_background_color(image_data: &ImageData) -> (u8, u8, u8, u8) {
         return (255, 255, 255, 255);
     }
 
-    let mut color_counts: HashMap<u32, (usize, (u8, u8, u8, u8))> = HashMap::new();
+    type ColorCounts = HashMap<u32, (usize, (u8, u8, u8, u8))>;
+    let mut color_counts: ColorCounts = HashMap::new();
 
     let mut sample_border = |x: usize, y: usize| {
         let p = &image_data.pixels[y * w + x];

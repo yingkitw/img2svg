@@ -1,6 +1,6 @@
 [package]
 name = "img2svg"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 description = "High-performance Rust image-to-SVG converter: vectorize PNG, JPEG, GIF, WebP, BMP, TIFF to scalable SVG with cubic Bezier curves, edge-aware k-means quantization, and Potrace-style optimization. Use as a CLI tool, Rust library, or MCP server for AI assistants."
 authors = ["Ying Kit WONG"]
@@ -25,7 +25,9 @@ exclude = [
 ]
 
 [dependencies]
-image = "0.24"
+image = { version = "0.24", default-features = false, features = [
+    "bmp", "dds", "farbfeld", "gif", "ico", "jpeg", "png", "pnm", "tga", "tiff", "webp",
+] }
 clap = { version = "4.0", features = ["derive"] }
 serde = { version = "1.0", optional = true, features = ["derive"] }
 serde_json = { version = "1.0", optional = true }
@@ -33,7 +35,6 @@ rgb = "0.8"
 thiserror = "1.0"
 anyhow = "1.0"
 rayon = "1.10"
-rand = "0.10"
 
 [features]
 default = []

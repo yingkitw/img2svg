@@ -52,6 +52,7 @@ impl HistogramEqualizer {
     }
 }
 
+#[allow(clippy::upper_case_acronyms)] // CLAHE is the established algorithm name (Contrast Limited Adaptive Histogram Equalization)
 pub struct CLAHE {
     pub clip_limit: f64,
     pub grid_size: usize,
@@ -149,6 +150,7 @@ impl CLAHE {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // tile coordinates are inherent to the grid decomposition
     fn compute_tile_cdf(
         &self,
         gray: &[u8],
@@ -177,16 +179,16 @@ impl CLAHE {
             let clip_limit = (total as f64 / 256.0 * self.clip_limit) as u32;
 
             let mut excess = 0i32;
-            for i in 0..256 {
-                if histogram[i] > clip_limit {
-                    excess += (histogram[i] - clip_limit) as i32;
-                    histogram[i] = clip_limit;
+            for h in histogram.iter_mut() {
+                if *h > clip_limit {
+                    excess += (*h - clip_limit) as i32;
+                    *h = clip_limit;
                 }
             }
 
             let bonus = (excess as f64 / 256.0).round() as u32;
-            for i in 0..256 {
-                histogram[i] = histogram[i].saturating_add(bonus);
+            for h in histogram.iter_mut() {
+                *h = h.saturating_add(bonus);
             }
         }
 

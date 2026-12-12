@@ -39,7 +39,8 @@ pub fn vectorize(
     let height = quantized.height as usize;
 
     // Group pixels by quantized color
-    let mut color_pixels: HashMap<(u8, u8, u8, u8), Vec<(usize, usize)>> = HashMap::new();
+    type ColorPixels = HashMap<(u8, u8, u8, u8), Vec<(usize, usize)>>;
+    let mut color_pixels: ColorPixels = HashMap::new();
     for y in 0..height {
         for x in 0..width {
             let p = quantized.pixels[y * width + x];
@@ -602,8 +603,13 @@ fn rdp_simplify(points: &[Point], epsilon: f64) -> Vec<Point> {
     let first = &points[0];
     let last = &points[points.len() - 1];
 
-    for i in 1..points.len() - 1 {
-        let d = point_to_line_distance(&points[i], first, last);
+    for (i, pt) in points
+        .iter()
+        .enumerate()
+        .take(points.len().saturating_sub(1))
+        .skip(1)
+    {
+        let d = point_to_line_distance(pt, first, last);
         if d > max_dist {
             max_dist = d;
             max_idx = i;

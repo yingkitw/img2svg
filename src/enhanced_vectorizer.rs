@@ -24,8 +24,20 @@ use crate::region_extractor::detect_background_color;
 use crate::vectorizer::{Point, marching_squares_contours};
 use anyhow::Result;
 use rayon::prelude::*;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::io::Write;
+
+type RgbaColor = (u8, u8, u8, u8);
+type ColorPixelMap = HashMap<RgbaColor, Vec<(usize, usize)>>;
+type RecolorMap = HashMap<RgbaColor, RgbaColor>;
+type ColorContours = Vec<(
+    RgbaColor,
+    usize,
+    Vec<bool>,
+    Vec<Vec<Point>>,
+    Option<crate::gradient_detector::DetectedGradient>,
+)>;
 
 /// Print a single progress update to stderr when `progress` is enabled.
 /// Uses a carriage return so the bar stays on one line.
@@ -388,7 +400,7 @@ pub fn vectorize_enhanced(
     }
 
     // Group pixels by quantized color for region assignment
-    let mut color_pixels: HashMap<(u8, u8, u8, u8), Vec<(usize, usize)>> = HashMap::new();
+    let mut color_pixels: ColorPixelMap = HashMap::new();
     for y in 0..height {
         for x in 0..width {
             let p = quantized.pixels[y * width + x];
@@ -399,7 +411,7 @@ pub fn vectorize_enhanced(
 
     // Build a mapping from quantized color → representative original color for
     // display, using the configured recolor method (mean/median/mode).
-    let recolor_map: HashMap<(u8, u8, u8, u8), (u8, u8, u8, u8)> =
+    let recolor_map: RecolorMap =
         if options.recolor && is_many_colors {
             let mut map = HashMap::new();
             for (&qcolor, pixels) in &color_pixels {
@@ -460,13 +472,7 @@ pub fn vectorize_enhanced(
     // underlying gradients (e.g. top half horizontal, bottom half vertical),
     // each region gets its own correct gradient fit.
     // Collect (display_color, pixel_count, mask, contours, gradient) tuples for parallel processing
-    let color_contours: Vec<(
-        (u8, u8, u8, u8),
-        usize,
-        Vec<bool>,
-        Vec<Vec<Point>>,
-        Option<crate::gradient_detector::DetectedGradient>,
-    )> = color_list
+    let color_contours: ColorContours = color_list
         .iter()
         .filter(|(color, _)| *color != bg_quantized)
         .flat_map(|(color, pixels)| {
@@ -629,7 +635,7 @@ pub fn vectorize_enhanced(
                 }
 
                 if options.logo_mode {
-                    let ring = crate::logo_pipeline::outline_mask(&mask, width, height);
+                    let ring = crate::logo_pipeline::outline_mask(mask, width, height);
                     let outline_contours = if options.subpixel_contours {
                         let field = crate::vectorizer::build_smoothed_field(&ring, width, height);
                         crate::vectorizer::marching_squares_contours_interp(
@@ -672,7 +678,7 @@ pub fn vectorize_enhanced(
         .collect();
 
     // Sort: largest regions first (back-to-front layering)
-    enhanced_paths.sort_unstable_by(|a, b| b.area.cmp(&a.area));
+    enhanced_paths.sort_unstable_by_key(|p| Reverse(p.area));
     stage_log(
         progress,
         100,

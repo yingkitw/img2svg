@@ -83,7 +83,7 @@ fn skeletonize(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
                 let p8 = img[y * width + x - 1] as u8;
                 let p9 = img[(y - 1) * width + x - 1] as u8;
                 let b = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
-                if b < 2 || b > 6 {
+                if !(2..=6).contains(&b) {
                     continue;
                 }
                 let a = transitions(p2, p3, p4, p5, p6, p7, p8, p9);
@@ -105,6 +105,7 @@ fn skeletonize(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
     img
 }
 
+#[allow(clippy::too_many_arguments)] // 8 neighbor pixels are inherent to the algorithm
 fn transitions(p2: u8, p3: u8, p4: u8, p5: u8, p6: u8, p7: u8, p8: u8, p9: u8) -> u32 {
     let seq = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
     let mut count = 0;

@@ -81,10 +81,10 @@ impl CannyEdgeDetector {
         for y in 0..height {
             for x in 0..width {
                 let mut sum = 0f32;
-                for k in 0..kernel_size {
+                for (k, &kv) in kernel.iter().enumerate().take(kernel_size) {
                     let kx = (x as isize + k as isize - kernel_size as isize / 2)
                         .clamp(0, width as isize - 1) as usize;
-                    sum += image[y * width + kx] as f32 * kernel[k];
+                    sum += image[y * width + kx] as f32 * kv;
                 }
                 temp[y * width + x] = sum as u8;
             }
@@ -93,10 +93,10 @@ impl CannyEdgeDetector {
         for y in 0..height {
             for x in 0..width {
                 let mut sum = 0f32;
-                for k in 0..kernel_size {
+                for (k, &kv) in kernel.iter().enumerate().take(kernel_size) {
                     let ky = (y as isize + k as isize - kernel_size as isize / 2)
                         .clamp(0, height as isize - 1) as usize;
-                    sum += temp[ky * width + x] as f32 * kernel[k];
+                    sum += temp[ky * width + x] as f32 * kv;
                 }
                 output[y * width + x] = sum as u8;
             }

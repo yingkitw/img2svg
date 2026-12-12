@@ -59,8 +59,8 @@ fn curves_to_eps_path<W: Write>(
     bezier_to_svg_path_to(&mut buf, curves, closed)?;
     let s = String::from_utf8(buf).unwrap_or_default();
     for token in s.split_whitespace() {
-        if token.starts_with('M') {
-            let coords: Vec<f64> = token[1..]
+        if let Some(rest) = token.strip_prefix('M') {
+            let coords: Vec<f64> = rest
                 .split(',')
                 .filter_map(|v| v.parse().ok())
                 .collect();
@@ -72,8 +72,8 @@ fn curves_to_eps_path<W: Write>(
                     flip_y(coords[1], height)
                 )?;
             }
-        } else if token.starts_with('L') {
-            let coords: Vec<f64> = token[1..]
+        } else if let Some(rest) = token.strip_prefix('L') {
+            let coords: Vec<f64> = rest
                 .split(',')
                 .filter_map(|v| v.parse().ok())
                 .collect();

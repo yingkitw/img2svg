@@ -311,6 +311,7 @@ pub fn box_max_range(colors: &[(u8, u8, u8)]) -> u16 {
     rr.max(gr).max(br)
 }
 
+#[allow(clippy::type_complexity)] // median-cut box split: two color lists is the natural shape
 pub fn split_box(mut colors: Vec<(u8, u8, u8)>) -> (Vec<(u8, u8, u8)>, Vec<(u8, u8, u8)>) {
     let (mut rmin, mut rmax) = (255u8, 0u8);
     let (mut gmin, mut gmax) = (255u8, 0u8);

@@ -99,12 +99,12 @@ impl UnsharpMask {
                 let mut sum_r = 0f32;
                 let mut sum_g = 0f32;
                 let mut sum_b = 0f32;
-                for k in 0..kernel_size {
+                for (k, &kv) in kernel.iter().enumerate().take(kernel_size) {
                     let kx = (x as isize + k as isize - kernel_size as isize / 2)
                         .clamp(0, w as isize - 1) as usize;
-                    sum_r += image_data.pixels[y * w + kx].r as f32 * kernel[k];
-                    sum_g += image_data.pixels[y * w + kx].g as f32 * kernel[k];
-                    sum_b += image_data.pixels[y * w + kx].b as f32 * kernel[k];
+                    sum_r += image_data.pixels[y * w + kx].r as f32 * kv;
+                    sum_g += image_data.pixels[y * w + kx].g as f32 * kv;
+                    sum_b += image_data.pixels[y * w + kx].b as f32 * kv;
                 }
                 temp[y * w + x] = RGBA8::new(
                     sum_r.round().clamp(0.0, 255.0) as u8,
@@ -120,12 +120,12 @@ impl UnsharpMask {
                 let mut sum_r = 0f32;
                 let mut sum_g = 0f32;
                 let mut sum_b = 0f32;
-                for k in 0..kernel_size {
+                for (k, &kv) in kernel.iter().enumerate().take(kernel_size) {
                     let ky = (y as isize + k as isize - kernel_size as isize / 2)
                         .clamp(0, h as isize - 1) as usize;
-                    sum_r += temp[ky * w + x].r as f32 * kernel[k];
-                    sum_g += temp[ky * w + x].g as f32 * kernel[k];
-                    sum_b += temp[ky * w + x].b as f32 * kernel[k];
+                    sum_r += temp[ky * w + x].r as f32 * kv;
+                    sum_g += temp[ky * w + x].g as f32 * kv;
+                    sum_b += temp[ky * w + x].b as f32 * kv;
                 }
                 output[y * w + x] = RGBA8::new(
                     sum_r.round().clamp(0.0, 255.0) as u8,

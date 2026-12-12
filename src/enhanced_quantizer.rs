@@ -6,9 +6,64 @@
 
 use crate::edge_detector::EdgeMap;
 use crate::image_processor::ImageData;
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
+use rayon::prelude::*;
 use rgb::RGBA8;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Small SplitMix64 PRNG — just enough for k-means++ seeding, with no
+/// external dependencies. `seed_from_u64`-style construction keeps
+/// [`quantize_edge_aware_seeded`] deterministic for a given seed.
+struct SmallRng(u64);
+
+impl SmallRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// Unseeded variant for the default path: time + counter + pid entropy.
+    /// Not for security use — k-means++ only needs a spread of starting
+    /// centroids.
+    fn from_entropy() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let ctr = COUNTER.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+        Self(nanos ^ ctr ^ ((std::process::id() as u64) << 32))
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform `usize` in `[0, n)` via Lemire's multiply-high (no modulo bias).
+    fn gen_range(&mut self, n: usize) -> usize {
+        let n = n as u64;
+        let mut x = self.next_u64();
+        let mut m = (x as u128) * (n as u128);
+        let mut l = m as u64;
+        if l < n {
+            let t = n.wrapping_neg() % n;
+            while l < t {
+                x = self.next_u64();
+                m = (x as u128) * (n as u128);
+                l = m as u64;
+            }
+        }
+        (m >> 64) as usize
+    }
+
+    /// Uniform `f64` in `[0, 1)`.
+    fn gen_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
+    }
+}
 
 /// Perceptual color distance squared (weighted RGB, approximates human vision).
 /// Weights: R=2, G=4, B=3 (green most sensitive). Alpha is included so that
@@ -26,14 +81,14 @@ pub fn perceptual_dist_sq(a: &RGBA8, b: &RGBA8) -> i32 {
 
 /// K-means++ initialization: choose centroids with probability proportional
 /// to squared distance from nearest existing centroid.
-fn kmeans_plusplus_init<R: RngExt>(samples: &[RGBA8], k: usize, rng: &mut R) -> Vec<RGBA8> {
+fn kmeans_plusplus_init(samples: &[RGBA8], k: usize, rng: &mut SmallRng) -> Vec<RGBA8> {
     let n = samples.len();
     if n == 0 || k == 0 {
         return Vec::new();
     }
 
     let mut centroids = Vec::with_capacity(k);
-    centroids.push(samples[rng.random_range(0..n)]);
+    centroids.push(samples[rng.gen_range(n)]);
 
     let mut distances = vec![0.0f64; n];
 
@@ -53,7 +108,7 @@ fn kmeans_plusplus_init<R: RngExt>(samples: &[RGBA8], k: usize, rng: &mut R) -> 
             break;
         }
 
-        let mut rand_val = rng.random::<f64>() * total_dist;
+        let mut rand_val = rng.gen_f64() * total_dist;
         let mut chosen = false;
         for (i, &dist) in distances.iter().enumerate() {
             rand_val -= dist;
@@ -64,7 +119,7 @@ fn kmeans_plusplus_init<R: RngExt>(samples: &[RGBA8], k: usize, rng: &mut R) -> 
             }
         }
         if !chosen {
-            centroids.push(samples[rng.random_range(0..n)]);
+            centroids.push(samples[rng.gen_range(n)]);
         }
     }
 
@@ -188,13 +243,13 @@ pub fn quantize_enhanced(
     image_data: &ImageData,
     num_colors: usize,
 ) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
-    quantize_enhanced_with_rng(image_data, num_colors, &mut rand::rng())
+    quantize_enhanced_with_rng(image_data, num_colors, &mut SmallRng::from_entropy())
 }
 
-fn quantize_enhanced_with_rng<R: RngExt>(
+fn quantize_enhanced_with_rng(
     image_data: &ImageData,
     num_colors: usize,
-    rng: &mut R,
+    rng: &mut SmallRng,
 ) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
     let n_pixels = image_data.pixels.len();
 
@@ -213,15 +268,17 @@ fn quantize_enhanced_with_rng<R: RngExt>(
     let initial_palette = kmeans_plusplus_init(&samples, num_colors, rng);
     let palette = kmeans_refine(initial_palette, &samples, 12);
 
-    // Map each pixel to nearest palette color
-    let mut indices = vec![0usize; n_pixels];
-    let mut quantized_pixels = Vec::with_capacity(n_pixels);
-
-    for (i, pixel) in image_data.pixels.iter().enumerate() {
-        let idx = nearest_palette_index(pixel, &palette);
-        indices[i] = idx;
-        quantized_pixels.push(palette[idx]);
-    }
+    // Map each pixel to nearest palette color (parallel; order preserved by
+    // collect, and nearest_palette_index is deterministic so output is
+    // identical to the serial version).
+    let (indices, quantized_pixels): (Vec<usize>, Vec<RGBA8>) = image_data
+        .pixels
+        .par_iter()
+        .map(|pixel| {
+            let idx = nearest_palette_index(pixel, &palette);
+            (idx, palette[idx])
+        })
+        .unzip();
 
     let quantized = ImageData {
         width: image_data.width,
@@ -258,7 +315,7 @@ pub fn quantize_edge_aware_seeded(
     let (_, indices, palette) = quantize_enhanced_with_rng(
         image_data,
         num_colors,
-        &mut StdRng::seed_from_u64(seed),
+        &mut SmallRng::new(seed),
     );
     edge_aware_smooth(image_data, indices, palette, edges, edge_threshold, num_passes)
 }
@@ -275,46 +332,53 @@ fn edge_aware_smooth(
     let h = image_data.height as usize;
     let k = palette.len();
 
-    // Multi-pass majority-vote smoothing
+    // Multi-pass majority-vote smoothing. Each pass reads only the previous
+    // pass's `indices`, so pixels can be updated in parallel; `map_init`
+    // gives each rayon worker its own reusable vote buffer (the serial
+    // version allocated a fresh Vec per pixel per pass).
+    let mut next_indices;
     for _pass in 0..num_passes {
-        let mut next_indices = indices.clone();
+        next_indices = indices
+            .par_iter()
+            .enumerate()
+            .map_init(
+                || vec![0u16; k],
+                |counts, (idx, _)| {
+                    let x = idx % w;
+                    let y = idx / w;
+                    if edges.data[idx] >= edge_threshold {
+                        return indices[idx];
+                    }
 
-        for y in 0..h {
-            let row = y * w;
-            for x in 0..w {
-                let idx = row + x;
-                if edges.data[idx] >= edge_threshold {
-                    continue;
-                }
+                    // Count neighbor indices in 3×3 window
+                    counts.fill(0);
+                    let mut best_count = 0u16;
+                    let mut best_idx = indices[idx];
 
-                // Count neighbor indices in 3×3 window
-                let mut counts = vec![0u16; k];
-                let mut best_count = 0u16;
-                let mut best_idx = indices[idx];
+                    let y_start = y.saturating_sub(1);
+                    let y_end = (y + 2).min(h);
+                    let x_start = x.saturating_sub(1);
+                    let x_end = (x + 2).min(w);
 
-                let y_start = y.saturating_sub(1);
-                let y_end = (y + 2).min(h);
-                let x_start = x.saturating_sub(1);
-                let x_end = (x + 2).min(w);
-
-                for ny in y_start..y_end {
-                    let nrow = ny * w;
-                    for nx in x_start..x_end {
-                        let nidx = nrow + nx;
-                        if edges.data[nidx] < edge_threshold {
-                            let ci = indices[nidx];
-                            counts[ci] += 1;
-                            if counts[ci] > best_count {
-                                best_count = counts[ci];
-                                best_idx = ci;
+                    for ny in y_start..y_end {
+                        let nrow = ny * w;
+                        for nx in x_start..x_end {
+                            let nidx = nrow + nx;
+                            if edges.data[nidx] < edge_threshold {
+                                let ci = indices[nidx];
+                                counts[ci] += 1;
+                                if counts[ci] > best_count {
+                                    best_count = counts[ci];
+                                    best_idx = ci;
+                                }
                             }
                         }
                     }
-                }
 
-                next_indices[idx] = best_idx;
-            }
-        }
+                    best_idx
+                },
+            )
+            .collect();
 
         indices = next_indices;
     }
@@ -423,13 +487,13 @@ mod tests {
         let samples: Vec<RGBA8> = (0..100)
             .map(|i| RGBA8::new(i as u8 * 2, 0, 0, 255))
             .collect();
-        let centroids = kmeans_plusplus_init(&samples, 8, &mut rand::rng());
+        let centroids = kmeans_plusplus_init(&samples, 8, &mut SmallRng::from_entropy());
         assert_eq!(centroids.len(), 8);
     }
 
     #[test]
     fn test_kmeans_plusplus_init_empty() {
-        let centroids = kmeans_plusplus_init(&[], 5, &mut rand::rng());
+        let centroids = kmeans_plusplus_init(&[], 5, &mut SmallRng::from_entropy());
         assert!(centroids.is_empty());
     }
 

@@ -117,9 +117,9 @@ pub fn write_subpath_to<W: Write>(writer: &mut W, pts: &[Point], closed: bool) -
     let mut prev_x = fmt_coord(pts[0].x);
     let mut prev_y = fmt_coord(pts[0].y);
 
-    for i in 1..n {
-        let x = fmt_coord(pts[i].x);
-        let y = fmt_coord(pts[i].y);
+    for pt in pts.iter().skip(1).take(n.saturating_sub(1)) {
+        let x = fmt_coord(pt.x);
+        let y = fmt_coord(pt.y);
         if x == prev_x && y == prev_y {
             continue;
         }

@@ -205,7 +205,7 @@ ImageData → bilateral_filter (edge-preserving smoothing)
 - **Weighted median filter**: Gaussian-like weighting (center=4, edge=2, corner=1)
 - **High-boost filter**: Aggressive sharpening via `original + boost*(original - blurred)`
 - **Adaptive tone mapping**: Per-pixel local gamma based on neighborhood mean luminance
-- **Rand 0.10 compatibility**: `rng()` / `random_range()` / `random()` API (was `thread_rng()` / `gen_range()` / `gen()`)
+- **Internal PRNG**: `SmallRng` (SplitMix64) in `enhanced_quantizer` replaced the `rand` crate — Lemire multiply-high `gen_range`, `gen_f64`, `from_entropy` (time+counter+pid) for the unseeded path
 - **SmartThreshold**: Auto-selects Otsu vs adaptive thresholding based on histogram separability measure
 - **Zero-length segment removal**: Skips duplicate formatted coordinates in SVG path strings
 - **Gradient detection**: `detect_gradient` fits linear and radial candidates (axis-aligned + 45° diagonal directions picked by lowest MSE, per 4-connected component) for native SVG gradient rendering; degenerate fits (start ≈ end color) are rejected
@@ -284,14 +284,13 @@ batch_convert_to_pdf(
 
 ## Dependencies
 
-- `image` (0.24) — raster image loading (PNG, JPEG, BMP, TIFF, WebP, etc.)
+- `image` (0.24) — raster image loading; `default-features = false` + explicit codec list (bmp, dds, farbfeld, gif, ico, jpeg, png, pnm, tga, tiff, webp) to skip the unused exr/qoi/hdr codec deps
 - `clap` (4.0) — CLI argument parsing
 - `serde` / `serde_json` — optional, behind the `mcp` feature; serialization for MCP protocol
 - `rgb` (0.8) — RGBA8 pixel type
 - `anyhow` — Error handling
 - `thiserror` — Error derive macros
-- `rayon` (1.10) — Parallel path processing (enhanced pipeline)
-- `rand` (0.10) — K-means++ random centroid selection (enhanced pipeline)
+- `rayon` (1.10) — Parallel path processing + parallel palette mapping / majority-vote smoothing (enhanced pipeline)
 
 ### Test Dependencies
 - `criterion` (0.5, dev-dependency) — benchmark harness for `benches/pipeline_comparison.rs`

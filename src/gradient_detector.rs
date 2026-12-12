@@ -295,10 +295,10 @@ pub fn detect_linear_gradient(image_data: &ImageData, mask: &[bool]) -> Option<L
 
     let mut best: Option<LinearGradient> = None;
     for &(dx, dy) in &candidates {
-        if let Some(g) = fit_linear_in_direction(&xs, &ys, &colors, cx, cy, dx, dy) {
-            if best.as_ref().map_or(true, |b| g.error < b.error) {
-                best = Some(g);
-            }
+        if let Some(g) = fit_linear_in_direction(&xs, &ys, &colors, cx, cy, dx, dy)
+            && best.as_ref().is_none_or(|b| g.error < b.error)
+        {
+            best = Some(g);
         }
     }
 
