@@ -834,10 +834,16 @@ mod tests {
         let fitter = BezierFitter::new(2.0);
         let mut points = Vec::new();
         for x in 0..=10 {
-            points.push(Point { x: x as f64, y: 0.0 });
+            points.push(Point {
+                x: x as f64,
+                y: 0.0,
+            });
         }
         for y in 1..=10 {
-            points.push(Point { x: 10.0, y: y as f64 });
+            points.push(Point {
+                x: 10.0,
+                y: y as f64,
+            });
         }
         let curves = fitter.fit_path(&points, false);
         assert!(curves.len() >= 2);
@@ -857,7 +863,10 @@ mod tests {
                 break;
             }
         }
-        assert!(found_corner_junction, "expected a junction near the L corner");
+        assert!(
+            found_corner_junction,
+            "expected a junction near the L corner"
+        );
     }
 
     #[test]
@@ -873,7 +882,10 @@ mod tests {
         assert_eq!(t[0], 0.0);
         assert!((t[t.len() - 1] - 1.0).abs() < 1e-9);
         for i in 1..t.len() {
-            assert!(t[i] > t[i - 1], "parameterization must be strictly increasing");
+            assert!(
+                t[i] > t[i - 1],
+                "parameterization must be strictly increasing"
+            );
         }
     }
 
@@ -990,7 +1002,10 @@ mod tests {
             start: Point { x: 0.0, y: 0.0 },
             control1: Point { x: 5.0, y: 0.5 },
             control2: Point { x: 0.5, y: 6.0 },
-            end: Point { x: 5.6789, y: 6.7890 },
+            end: Point {
+                x: 5.6789,
+                y: 6.7890,
+            },
         }];
 
         let mut buf = Vec::new();
@@ -1036,7 +1051,7 @@ mod tests {
         };
         vec![
             lin(0.0, 0.0, 10.0, 0.0),
-            lin(10.0, 0.0, 20.0, off), // slightly off the y=0 line
+            lin(10.0, 0.0, 20.0, off),  // slightly off the y=0 line
             lin(20.0, off, 20.0, 10.0), // 90° corner — must never merge
         ]
     }
@@ -1060,7 +1075,11 @@ mod tests {
         // Default wrapper matches the historical behavior.
         let mut default = almost_collinear_chain(1.0);
         optimize_bezier_curves(&mut default);
-        assert_eq!(default.len(), loose.len(), "wrapper must match default tolerance");
+        assert_eq!(
+            default.len(),
+            loose.len(),
+            "wrapper must match default tolerance"
+        );
     }
 
     #[test]
@@ -1079,7 +1098,11 @@ mod tests {
             },
             end: Point { x: x1, y: y1 },
         };
-        let mut curves = vec![seg(0.0, 0.0, 5.0, 0.0), seg(5.0, 0.0, 10.0, 0.0), seg(10.0, 0.0, 15.0, 0.0)];
+        let mut curves = vec![
+            seg(0.0, 0.0, 5.0, 0.0),
+            seg(5.0, 0.0, 10.0, 0.0),
+            seg(10.0, 0.0, 15.0, 0.0),
+        ];
         optimize_bezier_curves(&mut curves);
         assert_eq!(curves.len(), 1);
         assert_eq!(curves[0].start.x, 0.0);
@@ -1097,6 +1120,10 @@ mod tests {
         let mut curves = fitter.fit_path(&points, false);
         let before = curves.len();
         optimize_bezier_curves(&mut curves);
-        assert_eq!(curves.len(), before, "right-angle path should keep segment count");
+        assert_eq!(
+            curves.len(),
+            before,
+            "right-angle path should keep segment count"
+        );
     }
 }

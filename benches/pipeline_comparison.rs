@@ -2,11 +2,11 @@
 //!
 //! Run: `cargo bench --bench pipeline_comparison`
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use img2svg::image_processor::ImageData;
 use img2svg::svg_generator::generate_svg_to;
 use img2svg::vectorizer::vectorize;
-use img2svg::{generate_enhanced_svg, vectorize_enhanced, EnhancedOptions};
+use img2svg::{EnhancedOptions, generate_enhanced_svg, vectorize_enhanced};
 use rgb::RGBA8;
 use std::io::Cursor;
 
@@ -73,8 +73,7 @@ fn bench_enhanced(c: &mut Criterion) {
             &image,
             |b, img| {
                 b.iter(|| {
-                    let data =
-                        vectorize_enhanced(black_box(img), black_box(&opts)).unwrap();
+                    let data = vectorize_enhanced(black_box(img), black_box(&opts)).unwrap();
                     let svg = generate_enhanced_svg(&data);
                     black_box(svg.len())
                 });

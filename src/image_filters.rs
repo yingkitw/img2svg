@@ -17,9 +17,9 @@ use crate::image_processor::ImageData;
 #[allow(unused_imports)]
 pub use self::canny::CannyEdgeDetector;
 #[allow(unused_imports)]
-pub use self::color_ops::{ColorOps, ColorTemperature, Saturation, HSL, LAB};
+pub use self::color_ops::{ColorOps, ColorTemperature, HSL, LAB, Saturation};
 #[allow(unused_imports)]
-pub use self::contrast::{AdaptiveToneMapper, HistogramEqualizer, CLAHE};
+pub use self::contrast::{AdaptiveToneMapper, CLAHE, HistogramEqualizer};
 #[allow(unused_imports)]
 pub use self::denoising::{NonLocalMeans, PeronaMalik};
 #[allow(unused_imports)]

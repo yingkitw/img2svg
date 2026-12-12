@@ -4,12 +4,12 @@
 //! through the Model Context Protocol, allowing AI assistants to convert images
 //! to SVG format.
 
-use img2svg::{
-    batch_convert_enhanced, batch_convert_to_pdf, convert_enhanced_data, generate_svg, load_image,
-    vectorize, EnhancedOptions, EnhancedOutputFormat,
-};
 use img2svg::image_processor::resize_if_needed;
-use serde_json::{json, Map, Value};
+use img2svg::{
+    EnhancedOptions, EnhancedOutputFormat, batch_convert_enhanced, batch_convert_to_pdf,
+    convert_enhanced_data, generate_svg, load_image, vectorize,
+};
+use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
@@ -146,6 +146,7 @@ struct ConvertToolArgs {
     centerline: bool,
     logo_mode: bool,
     superpixel: bool,
+    segmentation: img2svg::SegmentationMode,
     optimize_corners: bool,
     optimize_curves: bool,
     optimize_tolerance: f64,
@@ -162,6 +163,7 @@ struct ConvertToolArgs {
     progress_token: Option<String>,
     num_colors_explicit: bool,
     preprocess_explicit: bool,
+    seed: Option<u64>,
 }
 
 impl ConvertToolArgs {
@@ -201,7 +203,10 @@ impl ConvertToolArgs {
                 .get("preprocess")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
-            legacy: args.get("legacy").and_then(|v| v.as_bool()).unwrap_or(false),
+            legacy: args
+                .get("legacy")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             centerline: args
                 .get("centerline")
                 .and_then(|v| v.as_bool())
@@ -214,6 +219,14 @@ impl ConvertToolArgs {
                 .get("superpixel")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            segmentation: match args
+                .get("segmentation")
+                .and_then(|v| v.as_str())
+                .unwrap_or("kmeans")
+            {
+                "watershed" => img2svg::SegmentationMode::Watershed,
+                _ => img2svg::SegmentationMode::Kmeans,
+            },
             optimize_corners: args
                 .get("optimize_corners")
                 .and_then(|v| v.as_bool())
@@ -240,7 +253,7 @@ impl ConvertToolArgs {
                 .get("min_region_area")
                 .and_then(|v| v.as_i64())
                 .map(|v| v.max(0) as usize)
-                .unwrap_or(20),
+                .unwrap_or(4),
             coordinate_precision: args
                 .get("coordinate_precision")
                 .and_then(|v| v.as_i64())
@@ -280,6 +293,10 @@ impl ConvertToolArgs {
                 .map(str::to_string),
             num_colors_explicit,
             preprocess_explicit,
+            seed: args
+                .get("seed")
+                .and_then(|v| v.as_i64())
+                .and_then(|v| u64::try_from(v).ok()),
         }
     }
 
@@ -290,6 +307,7 @@ impl ConvertToolArgs {
             centerline: self.centerline,
             logo_mode: self.logo_mode,
             use_superpixel: self.superpixel,
+            segmentation: self.segmentation,
             optimize_corners: self.optimize_corners,
             optimize_curves: self.optimize_curves,
             optimize_tolerance: self.optimize_tolerance,
@@ -300,6 +318,7 @@ impl ConvertToolArgs {
             subpixel_contours: self.subpixel_contours,
             recolor_method: self.recolor_method,
             group_by_color: self.group_by_color,
+            seed: self.seed,
             ..Default::default()
         };
         if let Some(p) = self.preset {
@@ -326,7 +345,8 @@ fn run_single_conversion(
 ) -> Result<ConversionInfo, String> {
     if params.legacy {
         notify(0.0, 100.0);
-        let image_data = load_image(Path::new(input)).map_err(|e| format!("Image load failed: {}", e))?;
+        let image_data =
+            load_image(Path::new(input)).map_err(|e| format!("Image load failed: {}", e))?;
         notify(25.0, 100.0);
         let image_data = resize_if_needed(image_data, params.max_size);
         notify(50.0, 100.0);
@@ -352,7 +372,8 @@ fn run_single_conversion(
     }
 
     notify(0.0, 100.0);
-    let image_data = load_image(Path::new(input)).map_err(|e| format!("Image load failed: {}", e))?;
+    let image_data =
+        load_image(Path::new(input)).map_err(|e| format!("Image load failed: {}", e))?;
     notify(20.0, 100.0);
     let image_data = resize_if_needed(image_data, params.max_size);
     notify(40.0, 100.0);
@@ -427,6 +448,12 @@ fn shared_convert_properties() -> Value {
             "description": "Use SLIC superpixel segmentation instead of k-means quantization",
             "default": false
         },
+        "segmentation": {
+            "type": "string",
+            "enum": ["kmeans", "watershed"],
+            "description": "Region segmentation for color quantization: kmeans (default, global clustering) or watershed (edge-aware regions; fewer, cleaner paths on detailed images).",
+            "default": "kmeans"
+        },
         "optimize_corners": {
             "type": "boolean",
             "description": "Potrace-style Bézier corner optimization pass",
@@ -451,9 +478,9 @@ fn shared_convert_properties() -> Value {
         },
         "min_region_area": {
             "type": "integer",
-            "description": "Despeckle: merge connected regions smaller than this (pixels). 0 = off. Default: 20.",
+            "description": "Despeckle: merge connected regions smaller than this (pixels). 0 = off. Default: 4.",
             "minimum": 0,
-            "default": 20
+            "default": 4
         },
         "coordinate_precision": {
             "type": "integer",
@@ -499,6 +526,11 @@ fn shared_convert_properties() -> Value {
         "progress_token": {
             "type": "string",
             "description": "Token for receiving real-time progress notifications during conversion."
+        },
+        "seed": {
+            "type": "integer",
+            "description": "RNG seed for k-means++ quantization. Same seed + same input produces deterministic output. Omit for a random seed each run.",
+            "minimum": 0
         }
     })
 }
@@ -556,6 +588,7 @@ impl Img2SvgMcpServer {
                                 "centerline": shared["centerline"],
                                 "logo_mode": shared["logo_mode"],
                                 "superpixel": shared["superpixel"],
+                                "segmentation": shared["segmentation"],
                                 "optimize_corners": shared["optimize_corners"],
                                 "optimize_curves": shared["optimize_curves"],
                                 "optimize_tolerance": shared["optimize_tolerance"],
@@ -568,7 +601,8 @@ impl Img2SvgMcpServer {
                                 "group_by_color": shared["group_by_color"],
                                 "output_format": shared["output_format"],
                                 "max_size": shared["max_size"],
-                                "progress_token": shared["progress_token"]
+                                "progress_token": shared["progress_token"],
+                                "seed": shared["seed"]
                             },
                             "required": ["input_path", "output_path"]
                         }
@@ -593,6 +627,7 @@ impl Img2SvgMcpServer {
                                 "centerline": shared["centerline"],
                                 "logo_mode": shared["logo_mode"],
                                 "superpixel": shared["superpixel"],
+                                "segmentation": shared["segmentation"],
                                 "optimize_corners": shared["optimize_corners"],
                                 "optimize_curves": shared["optimize_curves"],
                                 "optimize_tolerance": shared["optimize_tolerance"],
@@ -605,7 +640,8 @@ impl Img2SvgMcpServer {
                                 "group_by_color": shared["group_by_color"],
                                 "output_format": shared["output_format"],
                                 "max_size": shared["max_size"],
-                                "progress_token": shared["progress_token"]
+                                "progress_token": shared["progress_token"],
+                                "seed": shared["seed"]
                             },
                             "required": ["input_dir", "output_dir"]
                         }
@@ -630,6 +666,7 @@ impl Img2SvgMcpServer {
                                 "centerline": shared["centerline"],
                                 "logo_mode": shared["logo_mode"],
                                 "superpixel": shared["superpixel"],
+                                "segmentation": shared["segmentation"],
                                 "optimize_corners": shared["optimize_corners"],
                                 "optimize_curves": shared["optimize_curves"],
                                 "optimize_tolerance": shared["optimize_tolerance"],
@@ -638,7 +675,8 @@ impl Img2SvgMcpServer {
                                 "coordinate_precision": shared["coordinate_precision"],
                                 "gradients": shared["gradients"],
                                 "max_size": shared["max_size"],
-                                "progress_token": shared["progress_token"]
+                                "progress_token": shared["progress_token"],
+                                "seed": shared["seed"]
                             },
                             "required": ["input_dir", "output_path"]
                         }
@@ -686,9 +724,8 @@ impl Img2SvgMcpServer {
 
                         match run_single_conversion(input, output, &tool_args, &notify) {
                             Ok(info) => {
-                                let output_size = std::fs::metadata(output)
-                                    .map(|m| m.len())
-                                    .unwrap_or(0);
+                                let output_size =
+                                    std::fs::metadata(output).map(|m| m.len()).unwrap_or(0);
                                 McpResponse {
                                     jsonrpc: "2.0".to_string(),
                                     id,
@@ -726,7 +763,8 @@ impl Img2SvgMcpServer {
                         result: None,
                         error: Some(McpError {
                             code: -32602,
-                            message: "Missing required parameters: input_path and output_path".to_string(),
+                            message: "Missing required parameters: input_path and output_path"
+                                .to_string(),
                         }),
                     },
                 }
@@ -737,14 +775,20 @@ impl Img2SvgMcpServer {
 
                 match (input_dir, output_dir) {
                     (Some(input), Some(output)) => {
-                        if args.get("legacy").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        if args
+                            .get("legacy")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                        {
                             return McpResponse {
                                 jsonrpc: "2.0".to_string(),
                                 id,
                                 result: None,
                                 error: Some(McpError {
                                     code: -32602,
-                                    message: "Legacy pipeline is not supported for batch conversion".to_string(),
+                                    message:
+                                        "Legacy pipeline is not supported for batch conversion"
+                                            .to_string(),
                                 }),
                             };
                         }
@@ -821,7 +865,8 @@ impl Img2SvgMcpServer {
                         result: None,
                         error: Some(McpError {
                             code: -32602,
-                            message: "Missing required parameters: input_dir and output_dir".to_string(),
+                            message: "Missing required parameters: input_dir and output_dir"
+                                .to_string(),
                         }),
                     },
                 }
@@ -851,9 +896,8 @@ impl Img2SvgMcpServer {
                                         summary.total.max(1) as f64,
                                     );
                                 }
-                                let output_size = std::fs::metadata(output)
-                                    .map(|m| m.len())
-                                    .unwrap_or(0);
+                                let output_size =
+                                    std::fs::metadata(output).map(|m| m.len()).unwrap_or(0);
                                 let files: Vec<Value> = summary
                                     .entries
                                     .iter()
@@ -908,7 +952,8 @@ impl Img2SvgMcpServer {
                         result: None,
                         error: Some(McpError {
                             code: -32602,
-                            message: "Missing required parameters: input_dir and output_path".to_string(),
+                            message: "Missing required parameters: input_dir and output_path"
+                                .to_string(),
                         }),
                     },
                 }
@@ -934,7 +979,9 @@ impl Img2SvgMcpServer {
             if let Ok(json_str) = line {
                 if let Ok(req) = serde_json::from_str::<McpRequest>(&json_str) {
                     let response = match req.kind {
-                        RequestKind::Initialize { id, params } => self.handle_initialize(params, id),
+                        RequestKind::Initialize { id, params } => {
+                            self.handle_initialize(params, id)
+                        }
                         RequestKind::ToolsList { id } => self.handle_tools_list(id),
                         RequestKind::ToolsCall { id, params } => self.handle_tools_call(params, id),
                     };
@@ -957,7 +1004,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::Img2SvgMcpServer;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     #[test]
     fn initialize_returns_server_info() {
@@ -991,33 +1038,42 @@ mod tests {
         assert!(props.contains_key("subpixel_contours"));
         assert!(props.contains_key("recolor_method"));
         assert!(props.contains_key("group_by_color"));
+        assert!(props.contains_key("seed"));
+        assert!(props.contains_key("segmentation"));
         let required = tools[0]["inputSchema"]["required"]
             .as_array()
             .expect("required");
         assert!(required.contains(&json!("input_path")));
-        let pdf_required = tools[2]["inputSchema"]["required"].as_array().expect("required");
+        let pdf_required = tools[2]["inputSchema"]["required"]
+            .as_array()
+            .expect("required");
         assert!(pdf_required.contains(&json!("input_dir")));
         assert!(pdf_required.contains(&json!("output_path")));
     }
 
     #[test]
     fn tools_args_curve_tolerance_and_group_by_color_wire_through() {
-        let make_map = |v: Value| -> serde_json::Map<String, Value> {
-            v.as_object().expect("object").clone()
-        };
+        let make_map =
+            |v: Value| -> serde_json::Map<String, Value> { v.as_object().expect("object").clone() };
         let args = make_map(json!({
             "curve_tolerance": 4.0,
-            "group_by_color": true
+            "group_by_color": true,
+            "seed": 7,
+            "segmentation": "watershed"
         }));
         let parsed = super::ConvertToolArgs::parse(&args, None);
         let opts = parsed.enhanced_options();
         assert_eq!(opts.curve_tolerance, 4.0);
         assert!(opts.group_by_color);
+        assert_eq!(opts.seed, Some(7));
+        assert_eq!(opts.segmentation, img2svg::SegmentationMode::Watershed);
 
         let defaults = super::ConvertToolArgs::parse(&serde_json::Map::new(), None);
         let dopts = defaults.enhanced_options();
         assert_eq!(dopts.curve_tolerance, img2svg::DEFAULT_CURVE_TOLERANCE);
         assert!(!dopts.group_by_color);
+        assert_eq!(dopts.seed, None);
+        assert_eq!(dopts.segmentation, img2svg::SegmentationMode::Kmeans);
     }
 
     #[test]
@@ -1064,7 +1120,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_defaults_to_enhanced_pipeline() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
         if !input.exists() {
             return;
         }
@@ -1098,7 +1155,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_legacy_pipeline() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
         if !input.exists() {
             return;
         }
@@ -1127,7 +1185,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_with_preset_logo() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/logo.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/logo.png");
         if !input.exists() {
             return;
         }
@@ -1156,7 +1215,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_eps_output() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
         if !input.exists() {
             return;
         }
@@ -1189,7 +1249,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_with_coordinate_precision() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
         if !input.exists() {
             return;
         }
@@ -1282,7 +1343,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_with_progress_token_succeeds() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
         if !input.exists() {
             return;
         }
@@ -1311,7 +1373,8 @@ mod tests {
 
     #[test]
     fn tools_call_convert_with_max_size_limits_dimensions() {
-        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
+        let input =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/input/simple.png");
         if !input.exists() {
             return;
         }

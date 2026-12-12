@@ -99,6 +99,14 @@ pub struct Cli {
     #[arg(long)]
     pub superpixel: bool,
 
+    /// Region segmentation for color quantization (kmeans | watershed)
+    #[arg(long, value_enum, default_value = "kmeans")]
+    pub segmentation: SegmentationArg,
+
+    /// Shorthand for --segmentation watershed
+    #[arg(long, conflicts_with = "segmentation")]
+    pub watershed: bool,
+
     /// Centerline/stroke tracing mode for line art
     #[arg(long)]
     pub centerline: bool,
@@ -120,7 +128,7 @@ pub struct Cli {
     pub logo_mode: bool,
 
     /// Minimum connected region area in pixels; smaller islands are merged (Potrace turdsize). Set to 0 or use --no-despeckle to disable.
-    #[arg(long, default_value = "20")]
+    #[arg(long, default_value = "4")]
     pub min_region_area: usize,
 
     /// Disable despeckle pass (equivalent to --min-region-area 0)
@@ -184,6 +192,21 @@ pub struct Cli {
     /// several distinct originals (common in flat-color logos/icons).
     #[arg(long = "recolor-mode", default_value = "mean")]
     pub recolor_mode: String,
+
+    /// RNG seed for k-means++ quantization (enhanced pipeline). The same seed
+    /// with the same input produces deterministic, byte-identical SVG output.
+    /// Omit for a random seed each run.
+    #[arg(long)]
+    pub seed: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq, Default)]
+pub enum SegmentationArg {
+    /// Global k-means color clustering (default)
+    #[default]
+    Kmeans,
+    /// Edge-aware watershed region segmentation (fewer, cleaner paths)
+    Watershed,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq, Default)]
@@ -200,7 +223,11 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     pub fn from_path(path: &std::path::Path) -> Self {
-        match path.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()) {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+        {
             Some(ext) if ext == "eps" => OutputFormat::Eps,
             Some(ext) if ext == "pdf" => OutputFormat::Pdf,
             Some(ext) if ext == "ai" => OutputFormat::Ai,
@@ -268,7 +295,19 @@ pub fn is_supported_image(path: &std::path::Path) -> bool {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         matches!(
             ext.to_lowercase().as_str(),
-            "bmp" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "tiff" | "tif" | "webp" | "pnm" | "tga" | "dds" | "farbfeld"
+            "bmp"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "ico"
+                | "tiff"
+                | "tif"
+                | "webp"
+                | "pnm"
+                | "tga"
+                | "dds"
+                | "farbfeld"
         )
     } else {
         false
@@ -307,15 +346,7 @@ mod tests {
 
     #[test]
     fn explicit_colors_override_preset() {
-        let cli = parse_args([
-            "img2svg",
-            "-i",
-            "logo.png",
-            "--preset",
-            "logo",
-            "-c",
-            "32",
-        ]);
+        let cli = parse_args(["img2svg", "-i", "logo.png", "--preset", "logo", "-c", "32"]);
         assert_eq!(cli.colors, 32);
         assert_eq!(cli.smooth, 2);
     }
@@ -342,6 +373,26 @@ mod tests {
         assert_eq!(cli.recolor_mode, "mode");
         let cli = parse_args(["img2svg", "-i", "x.png", "--recolor-mode", "median"]);
         assert_eq!(cli.recolor_mode, "median");
+    }
+
+    #[test]
+    fn seed_flag_optional_u64() {
+        let cli = parse_args(["img2svg", "-i", "x.png"]);
+        assert_eq!(cli.seed, None);
+        let cli = parse_args(["img2svg", "-i", "x.png", "--seed", "42"]);
+        assert_eq!(cli.seed, Some(42));
+    }
+
+    #[test]
+    fn segmentation_flag_and_watershed_shorthand() {
+        let cli = parse_args(["img2svg", "-i", "x.png"]);
+        assert_eq!(cli.segmentation, SegmentationArg::Kmeans);
+        assert!(!cli.watershed);
+        let cli = parse_args(["img2svg", "-i", "x.png", "--segmentation", "watershed"]);
+        assert_eq!(cli.segmentation, SegmentationArg::Watershed);
+        let cli = parse_args(["img2svg", "-i", "x.png", "--watershed"]);
+        assert!(cli.watershed);
+        assert!(Cli::try_parse_from(["img2svg", "-i", "x.png", "--watershed", "--segmentation", "kmeans"]).is_err());
     }
 
     #[test]
@@ -379,14 +430,19 @@ mod tests {
 
     #[test]
     fn format_geojson_parses() {
-        let cli = parse_args(["img2svg", "-i", "map.png", "-o", "map.json", "--format", "geo-json"]);
+        let cli = parse_args([
+            "img2svg", "-i", "map.png", "-o", "map.json", "--format", "geo-json",
+        ]);
         assert_eq!(cli.format, OutputFormat::GeoJson);
     }
 
     #[test]
     fn format_dxf_inferred_from_output_path() {
         let cli = parse_args(["img2svg", "-i", "drawing.png", "-o", "drawing.dxf"]);
-        assert_eq!(OutputFormat::from_path(&cli.output.clone().unwrap()), OutputFormat::Dxf);
+        assert_eq!(
+            OutputFormat::from_path(&cli.output.clone().unwrap()),
+            OutputFormat::Dxf
+        );
     }
 
     #[test]
@@ -409,13 +465,8 @@ mod tests {
 
     #[test]
     fn precision_out_of_range_rejected() {
-        let result = Cli::command().try_get_matches_from([
-            "img2svg",
-            "-i",
-            "logo.png",
-            "--precision",
-            "7",
-        ]);
+        let result =
+            Cli::command().try_get_matches_from(["img2svg", "-i", "logo.png", "--precision", "7"]);
         assert!(result.is_err(), "precision 7 should be rejected");
     }
 

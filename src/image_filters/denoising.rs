@@ -140,9 +140,7 @@ impl PeronaMalik {
                     let ce = diffusion_coeff(e, self.kappa);
                     let cw = diffusion_coeff(wv, self.kappa);
 
-                    lum[idx] = prev[idx]
-                        + self.lambda
-                            * (cn * n + cs * s + ce * e + cw * wv);
+                    lum[idx] = prev[idx] + self.lambda * (cn * n + cs * s + ce * e + cw * wv);
                 }
             }
         }

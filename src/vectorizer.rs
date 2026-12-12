@@ -1,5 +1,5 @@
 use crate::image_processor::Result;
-use crate::image_processor::{quantize_colors, ImageData};
+use crate::image_processor::{ImageData, quantize_colors};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -48,9 +48,11 @@ pub fn vectorize(
         }
     }
 
-    // Sort colors by pixel count (largest area first for proper z-order)
+    // Sort colors by pixel count (largest area first for proper z-order);
+    // tie-break on the color key so HashMap iteration order can't leak into
+    // the output.
     let mut color_list: Vec<_> = color_pixels.into_iter().collect();
-    color_list.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    color_list.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
 
     let mut curves = Vec::new();
     let total_pixels = width * height;
@@ -247,10 +249,10 @@ pub fn marching_squares_contours_interp(
     let h = height as f64;
     let edge_point = move |cx: usize, cy: usize, side: u8| -> Point {
         let (gx0, gy0, gx1, gy1, horizontal) = match side {
-            0 => (cx, cy, cx + 1, cy, true),         // top
+            0 => (cx, cy, cx + 1, cy, true),          // top
             1 => (cx + 1, cy, cx + 1, cy + 1, false), // right
-            2 => (cx, cy + 1, cx + 1, cy + 1, true), // bottom
-            3 => (cx, cy, cx, cy + 1, false),        // left
+            2 => (cx, cy + 1, cx + 1, cy + 1, true),  // bottom
+            3 => (cx, cy, cx, cy + 1, false),         // left
             _ => unreachable!(),
         };
         let v0 = at(gx0, gy0);
@@ -525,8 +527,8 @@ fn point_in_polygon(point: &Point, polygon: &[Point]) -> bool {
         let j = (i + 1) % n;
         let (xi, yi) = (polygon[i].x, polygon[i].y);
         let (xj, yj) = (polygon[j].x, polygon[j].y);
-        let intersect =
-            ((yi > point.y) != (yj > point.y)) && (point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi);
+        let intersect = ((yi > point.y) != (yj > point.y))
+            && (point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi);
         if intersect {
             inside = !inside;
         }

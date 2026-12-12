@@ -60,9 +60,11 @@ pub fn despeckle(image: &ImageData, min_area: usize) -> ImageData {
                         *neighbor_counts.entry(nl).or_default() += 1;
                     }
                 }
+                // Deterministic tie-break: on equal neighbor counts prefer the
+                // smallest label id (HashMap iteration order is random).
                 let replacement = neighbor_counts
                     .into_iter()
-                    .max_by_key(|(_, count)| *count)
+                    .max_by_key(|&(lab, count)| (count, std::cmp::Reverse(lab)))
                     .map(|(lab, _)| lab)
                     .unwrap_or(seed);
                 out_labels[idx] = replacement;
@@ -157,5 +159,30 @@ mod tests {
         let img = solid_with_speckle();
         let out = despeckle(&img, 1);
         assert_eq!(out.pixels[8 * 10 + 8], RGBA8::new(0, 255, 0, 255));
+    }
+
+    #[test]
+    fn small_but_real_regions_survive_low_threshold() {
+        // A 4x4 block (16 px) is intentional detail, not speckle: it must
+        // survive the default threshold (4) but be merged at 20. This is the
+        // regression behind lowering the default — see very_complex.png,
+        // where 20 deleted most of the 100 scattered shapes (RMSE 75 -> 37).
+        let w = 20;
+        let h = 20;
+        let mut pixels = vec![RGBA8::new(255, 255, 255, 255); w * h];
+        for y in 5..9 {
+            for x in 5..9 {
+                pixels[y * w + x] = RGBA8::new(255, 0, 0, 255);
+            }
+        }
+        let img = ImageData {
+            width: w as u32,
+            height: h as u32,
+            pixels,
+        };
+        let keep = despeckle(&img, 4);
+        assert_eq!(keep.pixels[7 * w + 7], RGBA8::new(255, 0, 0, 255));
+        let merge = despeckle(&img, 20);
+        assert_ne!(merge.pixels[7 * w + 7], RGBA8::new(255, 0, 0, 255));
     }
 }

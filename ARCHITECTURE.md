@@ -23,18 +23,20 @@ src/
 │   ├── morphology.rs       # Erosion, dilation, opening, closing, top-hat
 │   ├── segmentation.rs     # Watershed, mean shift, SLIC superpixels
 │   └── thresholding.rs     # Otsu, adaptive thresholding
-├── despeckle.rs             # Potrace-style speckle / small-region removal
-├── centerline_tracer.rs      # Skeletonization + centerline polyline tracing
+├── despeckle.rs            # Potrace-style speckle / small-region removal
+├── centerline_tracer.rs    # Skeletonization + centerline polyline tracing
 ├── logo_pipeline.rs        # Fill/outline layer separation for logos
-├── eps_generator.rs        # EPS/PDF/AI vector export
+├── eps_generator.rs        # EPS/PDF/AI vector export + multi-page PDF
+├── extra_backends.rs       # DXF, GeoJSON, GIMP path writers
 ├── tune.rs                 # HTML parameter comparison grid (--tune)
 ├── mcp.rs                  # MCP (Model Context Protocol) server
 ├── edge_detector.rs        # Sobel edge detection (enhanced pipeline)
 ├── enhanced_quantizer.rs   # K-means++ / k-means refinement (empty-cluster reseeding, alpha-aware distance), edge-aware quantization (enhanced)
-├── region_extractor.rs     # 8-connectivity flood-fill, Moore contour tracing (enhanced)
+├── region_extractor.rs     # Border-pixel background color detection (detect_background_color)
 ├── path_simplifier.rs      # Visvalingam-Whyatt with corner preservation (enhanced)
 ├── bezier_fitter.rs        # Cubic Bézier fitting: centripetal parameterization, Newton-Raphson, corner-aware G1 (enhanced)
 ├── enhanced_vectorizer.rs  # Enhanced pipeline orchestrator (enhanced)
+├── watershed.rs            # Edge-aware watershed segmentation: gradient-map flood → border snap → outlier carve → tone clustering (--segmentation watershed)
 └── *_tests.rs              # Unit tests for each module
 
 tests/
@@ -55,15 +57,15 @@ examples/
 │   ├── line_art.png        # Thin strokes / grid lines
 │   ├── transparency.png    # RGBA / fill-opacity
 │   └── icon.png            # 128×128 app icon
-├── output/                 # Generated SVG files
-│   ├── simple.svg
-│   ├── gradient.svg
-│   ├── medium.svg
-│   ├── complex.svg
-│   └── very_complex.svg
+├── output/                 # Generated SVGs and showcase assets
+│   ├── *.svg               # Per-image conversions at top level
+│   ├── enhanced/           # Enhanced-pipeline outputs (10 SVGs)
+│   ├── original/           # Original-pipeline outputs (10 SVGs)
+│   ├── quality_gallery.png # README showcase image
+│   └── generate_gallery.py # Regenerates quality_gallery.png
 ├── comparison.html         # Side-by-side original vs enhanced viewer
-├── README.md               # Per-image purpose and recommended flags
-└── convert_all.sh          # Batch conversion script
+├── convert_all.sh          # Batch conversion script
+└── README.md               # Per-image purpose and recommended flags
 ```
 
 ## Data Flow
@@ -106,6 +108,7 @@ PNG/JPEG → load_image → ImageData
          detect_edges_sobel → EdgeMap (Sobel gradient magnitudes)
          ↓
          quantize_edge_aware (k-means++ init → k-means refine with empty-cluster reseeding + alpha-aware distance → majority-vote smoothing)
+         OR quantize_watershed (--segmentation watershed: plateau-aware local-minimum flood of the Sobel map → snap borders to color edge → carve thin outlier regions → cluster region modal colors; skips majority-vote smoothing)
          ↓
          recolor_from_original (mean / median / mode per quantized region; --recolor-mode)
          ↓
@@ -162,7 +165,7 @@ ImageData → bilateral_filter (edge-preserving smoothing)
 - **Streaming SVG generation**: `generate_svg_to` writes directly to any `Write` implementor without intermediate strings
 
 ### Enhanced Pipeline Algorithms (merged from vec project)
-- **K-means++ initialization**: Probabilistic centroid selection proportional to distance²
+- **K-means++ initialization**: Probabilistic centroid selection proportional to distance²; seedable via `EnhancedOptions.seed` / `--seed` / MCP `seed` (`StdRng::seed_from_u64`) for deterministic, byte-identical output
 - **K-means refinement**: 12 iterations with early convergence, empty-cluster reseeding, and alpha-aware perceptual color distance (R=2, G=4, B=3, alpha gap)
 - **Sobel edge detection**: Gradient-based edge map for edge-aware quantization
 - **Edge-aware quantization**: Majority-vote smoothing on non-edge pixels (3×3 window, 2 passes)
@@ -293,7 +296,7 @@ batch_convert_to_pdf(
 ### Test Dependencies
 - `criterion` (0.5, dev-dependency) — benchmark harness for `benches/pipeline_comparison.rs`
 - Test images in `examples/input/`
-- 519 test executions: 221 lib + 239 bin + 18 MCP + 38 integration + 3 doctests (lib and bin targets share most unit-test modules; `cli.rs` and `gradient_detector` tests run in both targets). Run with `cargo test --features mcp` to include the MCP binary tests
+- 555 test executions: 237 lib + 257 bin + 18 MCP + 40 integration + 3 doctests (lib and bin targets share most unit-test modules; `cli.rs` and `gradient_detector` tests run in both targets). Run with `cargo test --features mcp` to include the MCP binary tests
 
 ## Performance Characteristics
 

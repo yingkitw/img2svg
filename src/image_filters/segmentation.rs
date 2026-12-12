@@ -77,7 +77,11 @@ pub fn watershed_segment(image_data: &ImageData, num_markers: usize) -> Vec<u32>
 }
 
 /// Mean shift filtering (spatial+range clustering per pixel, single pass).
-pub fn mean_shift_filter(image_data: &ImageData, spatial_radius: f64, color_radius: f64) -> ImageData {
+pub fn mean_shift_filter(
+    image_data: &ImageData,
+    spatial_radius: f64,
+    color_radius: f64,
+) -> ImageData {
     let w = image_data.width as usize;
     let h = image_data.height as usize;
     let sr = spatial_radius as i32;
@@ -136,7 +140,11 @@ pub fn mean_shift_filter(image_data: &ImageData, spatial_radius: f64, color_radi
 }
 
 /// SLIC superpixel segmentation. Returns label per pixel (1-based).
-pub fn slic_superpixels(image_data: &ImageData, num_superpixels: usize, iterations: u32) -> Vec<u32> {
+pub fn slic_superpixels(
+    image_data: &ImageData,
+    num_superpixels: usize,
+    iterations: u32,
+) -> Vec<u32> {
     let w = image_data.width as usize;
     let h = image_data.height as usize;
     let n = w * h;
@@ -152,13 +160,7 @@ pub fn slic_superpixels(image_data: &ImageData, num_superpixels: usize, iteratio
     for y in (step / 2..h).step_by(step.max(1)) {
         for x in (step / 2..w).step_by(step.max(1)) {
             let p = image_data.pixels[y * w + x];
-            centers.push((
-                x as f64,
-                y as f64,
-                p.r as f64,
-                p.g as f64,
-                p.b as f64,
-            ));
+            centers.push((x as f64, y as f64, p.r as f64, p.g as f64, p.b as f64));
             if centers.len() >= k {
                 break;
             }
@@ -222,13 +224,7 @@ pub fn slic_superpixels(image_data: &ImageData, num_superpixels: usize, iteratio
                 }
             }
             if count > 0.0 {
-                *center = (
-                    sx / count,
-                    sy / count,
-                    sr / count,
-                    sg / count,
-                    sb / count,
-                );
+                *center = (sx / count, sy / count, sr / count, sg / count, sb / count);
             }
         }
     }
@@ -258,12 +254,7 @@ pub fn quantize_from_labels(image_data: &ImageData, labels: &[u32]) -> ImageData
         let c = c.max(1);
         means.insert(
             lab,
-            RGBA8::new(
-                (r / c) as u8,
-                (g / c) as u8,
-                (b / c) as u8,
-                (a / c) as u8,
-            ),
+            RGBA8::new((r / c) as u8, (g / c) as u8, (b / c) as u8, (a / c) as u8),
         );
     }
 
@@ -293,7 +284,11 @@ mod tests {
                 pixels.push(RGBA8::new(v, v, v, 255));
             }
         }
-        ImageData { width: w, height: h, pixels }
+        ImageData {
+            width: w,
+            height: h,
+            pixels,
+        }
     }
 
     #[test]

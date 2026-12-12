@@ -7,17 +7,21 @@
 //!
 //! The original marching-squares pipeline is preserved in vectorizer.rs for comparison.
 
-use crate::bezier_fitter::{bezier_to_svg_path_to_prec, optimize_bezier_corners, optimize_bezier_curves_with_tolerance, BezierCurve, BezierFitter};
+use crate::bezier_fitter::{
+    BezierCurve, BezierFitter, bezier_to_svg_path_to_prec, optimize_bezier_corners,
+    optimize_bezier_curves_with_tolerance,
+};
 use crate::despeckle::despeckle;
 use crate::edge_detector::detect_edges_sobel;
 use crate::enhanced_quantizer::{
-    adaptive_color_count, count_distinct_colors, quantize_edge_aware, quantize_superpixel,
+    adaptive_color_count, count_distinct_colors, quantize_edge_aware,
+    quantize_edge_aware_seeded, quantize_superpixel,
 };
 use crate::image_processor::ImageData;
 use crate::path_simplifier::{detect_corners, smooth_with_corners, visvalingam_whyatt};
-use crate::preprocessor::{preprocess, PreprocessOptions};
+use crate::preprocessor::{PreprocessOptions, preprocess};
 use crate::region_extractor::detect_background_color;
-use crate::vectorizer::{marching_squares_contours, Point};
+use crate::vectorizer::{Point, marching_squares_contours};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -31,11 +35,7 @@ fn report_progress(enabled: bool, percent: u8, label: &str) {
     }
     let width = 20usize;
     let filled = (percent as usize * width / 100).min(width);
-    let bar = format!(
-        "[{}{}]",
-        "#".repeat(filled),
-        "-".repeat(width - filled)
-    );
+    let bar = format!("[{}{}]", "#".repeat(filled), "-".repeat(width - filled));
     eprint!("\r{} {:3}% {}", bar, percent, label);
     let _ = std::io::stderr().flush();
 }
@@ -110,6 +110,18 @@ fn autotune_options(image: &ImageData, options: &EnhancedOptions) -> EnhancedOpt
     tuned
 }
 
+/// How the image is partitioned into color regions before contour tracing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SegmentationMode {
+    /// Global k-means color clustering (fastest, default).
+    #[default]
+    Kmeans,
+    /// Edge-aware watershed: flood the gradient map into regions, snap
+    /// borders to the color edge, carve thin structures, then cluster
+    /// regions by dominant tone. Fewer, cleaner paths on detailed images.
+    Watershed,
+}
+
 /// How to derive each region's display color from the original image pixels
 /// that fell into its quantized bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,6 +171,11 @@ pub struct EnhancedOptions {
     pub recolor_method: RecolorMethod,
     /// Use SLIC superpixel quantization instead of k-means
     pub use_superpixel: bool,
+    /// Region forming strategy: global k-means color clustering (default) or
+    /// edge-aware watershed segmentation (fewer, cleaner paths on detailed
+    /// images; slower). Watershed output skips the edge-aware smoothing pass —
+    /// its regions are already edge-aligned.
+    pub segmentation: SegmentationMode,
     /// Centerline/stroke tracing for line art (open paths)
     pub centerline: bool,
     /// Potrace-style corner optimization on Bézier control points
@@ -192,6 +209,11 @@ pub struct EnhancedOptions {
     /// producing smoother, anti-aliased contours that need less smoothing and
     /// yield cleaner Bézier fits on diagonal/curved boundaries (default true).
     pub subpixel_contours: bool,
+    /// Optional RNG seed for k-means++ quantization. `Some(n)` makes the
+    /// palette — and therefore the whole conversion — deterministic across
+    /// runs; `None` (default) uses a fresh random seed each run. Only affects
+    /// the k-means path (`use_superpixel` is already deterministic).
+    pub seed: Option<u64>,
 }
 
 impl Default for EnhancedOptions {
@@ -201,7 +223,7 @@ impl Default for EnhancedOptions {
             curve_tolerance: DEFAULT_CURVE_TOLERANCE,
             simplification_tolerance: 1.5,
             corner_threshold: 60.0,
-            min_region_area: 20,
+            min_region_area: 4,
             edge_threshold: 25,
             smoothing_passes: 2,
             smooth_window: 3,
@@ -209,6 +231,7 @@ impl Default for EnhancedOptions {
             recolor: true,
             recolor_method: RecolorMethod::Mean,
             use_superpixel: false,
+            segmentation: SegmentationMode::Kmeans,
             centerline: false,
             optimize_corners: false,
             optimize_curves: false,
@@ -221,6 +244,7 @@ impl Default for EnhancedOptions {
             gradient_error_threshold: 50.0,
             group_by_color: false,
             subpixel_contours: true,
+            seed: None,
         }
     }
 }
@@ -290,7 +314,11 @@ pub fn vectorize_enhanced(
     } else {
         n_colors.min(64)
     };
-    stage_log(progress, 10, &format!("Target palette: {} colors", target_colors));
+    stage_log(
+        progress,
+        10,
+        &format!("Target palette: {} colors", target_colors),
+    );
 
     // Optional preprocessing (bilateral filter for photos)
     let preprocessed = if options.preprocess && is_many_colors {
@@ -317,14 +345,34 @@ pub fn vectorize_enhanced(
     };
     let (mut quantized, _indices, _palette) = if options.use_superpixel {
         quantize_superpixel(&preprocessed, target_colors)
-    } else {
-        quantize_edge_aware(
+    } else if options.segmentation == SegmentationMode::Watershed {
+        // Watershed regions are already edge-aligned and internally smooth,
+        // so the majority-vote smoothing pass is skipped (it would erode the
+        // very borders the segmentation found).
+        crate::watershed::quantize_watershed(
             &preprocessed,
             target_colors,
             &edges,
             options.edge_threshold,
-            smooth_passes,
         )
+    } else {
+        match options.seed {
+            Some(seed) => quantize_edge_aware_seeded(
+                &preprocessed,
+                target_colors,
+                &edges,
+                options.edge_threshold,
+                smooth_passes,
+                seed,
+            ),
+            None => quantize_edge_aware(
+                &preprocessed,
+                target_colors,
+                &edges,
+                options.edge_threshold,
+                smooth_passes,
+            ),
+        }
     };
 
     if options.min_region_area > 1 {
@@ -369,9 +417,11 @@ pub fn vectorize_enhanced(
             HashMap::new()
         };
 
-    // Sort colors by pixel count (largest area first for proper z-order)
+    // Sort colors by pixel count (largest area first for proper z-order);
+    // tie-break on the color key so HashMap iteration order can't leak into
+    // the output (deterministic SVG for a fixed seed).
     let mut color_list: Vec<_> = color_pixels.into_iter().collect();
-    color_list.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    color_list.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
 
     // Background detection using border pixels of quantized image.
     // Use quantized color directly (not recolored) — recolored averages can produce
@@ -430,13 +480,7 @@ pub fn vectorize_enhanced(
             if !options.detect_gradients {
                 // Gradients disabled: no detection, single mask.
                 let contours = extract_contours(&mask, width, height, &options);
-                return vec![(
-                    display_color,
-                    total_pixels,
-                    mask,
-                    contours,
-                    None,
-                )];
+                return vec![(display_color, total_pixels, mask, contours, None)];
             }
 
             // Gradient mode: label connected components and detect per component.
@@ -449,13 +493,12 @@ pub fn vectorize_enhanced(
                 .into_iter()
                 .map(|comp| {
                     let comp_pixels = comp.iter().filter(|&&b| b).count();
-                    let gradient =
-                        crate::gradient_detector::detect_gradient(
-                            image_data,
-                            &comp,
-                            options.gradient_error_threshold,
-                        )
-                        .map(|g| extend_gradient_endpoints(g, width, height));
+                    let gradient = crate::gradient_detector::detect_gradient(
+                        image_data,
+                        &comp,
+                        options.gradient_error_threshold,
+                    )
+                    .map(|g| extend_gradient_endpoints(g, width, height));
                     let contours = extract_contours(&comp, width, height, &options);
                     (display_color, comp_pixels, comp, contours, gradient)
                 })
@@ -589,7 +632,9 @@ pub fn vectorize_enhanced(
                     let ring = crate::logo_pipeline::outline_mask(&mask, width, height);
                     let outline_contours = if options.subpixel_contours {
                         let field = crate::vectorizer::build_smoothed_field(&ring, width, height);
-                        crate::vectorizer::marching_squares_contours_interp(&ring, &field, width, height)
+                        crate::vectorizer::marching_squares_contours_interp(
+                            &ring, &field, width, height,
+                        )
                     } else {
                         marching_squares_contours(&ring, width, height)
                     };
@@ -603,7 +648,10 @@ pub fn vectorize_enhanced(
                             optimize_bezier_corners(&mut ocurves);
                         }
                         if options.optimize_curves {
-                            optimize_bezier_curves_with_tolerance(&mut ocurves, options.optimize_tolerance);
+                            optimize_bezier_curves_with_tolerance(
+                                &mut ocurves,
+                                options.optimize_tolerance,
+                            );
                         }
                         if !ocurves.is_empty() {
                             paths.push(EnhancedPath {
@@ -709,7 +757,12 @@ fn recolor_color(pixels: &[(u8, u8, u8, u8)], method: RecolorMethod) -> (u8, u8,
                 sa += a as u64;
             }
             let n = pixels.len() as u64;
-            ((sr / n) as u8, (sg / n) as u8, (sb / n) as u8, (sa / n) as u8)
+            (
+                (sr / n) as u8,
+                (sg / n) as u8,
+                (sb / n) as u8,
+                (sa / n) as u8,
+            )
         }
         RecolorMethod::Median => {
             // Per-channel median. Cloning into separate Vecs is O(n) per
@@ -843,10 +896,7 @@ fn polygon_area(points: &[Point]) -> f64 {
 /// Uses gap-filling strokes and consecutive same-color path grouping.
 #[allow(dead_code)] // Re-exported at crate root; clippy cannot see the chain.
 pub fn generate_enhanced_svg(data: &EnhancedVectorData) -> String {
-    generate_enhanced_svg_prec(
-        data,
-        crate::bezier_fitter::DEFAULT_COORDINATE_PRECISION,
-    )
+    generate_enhanced_svg_prec(data, crate::bezier_fitter::DEFAULT_COORDINATE_PRECISION)
 }
 
 /// Generate SVG string from enhanced vector data with user-controlled
@@ -869,11 +919,12 @@ pub fn generate_enhanced_svg_prec(data: &EnhancedVectorData, precision: u32) -> 
 /// collecting them into intermediate `ColorGroup` vectors or `path_data` strings.
 /// A single reusable scratch buffer is used per color group.
 #[allow(dead_code)] // Re-exported at crate root; bin target uses the _prec variant.
-pub fn generate_enhanced_svg_to<W: Write>(
-    data: &EnhancedVectorData,
-    writer: &mut W,
-) -> Result<()> {
-    generate_enhanced_svg_to_prec(data, writer, crate::bezier_fitter::DEFAULT_COORDINATE_PRECISION)
+pub fn generate_enhanced_svg_to<W: Write>(data: &EnhancedVectorData, writer: &mut W) -> Result<()> {
+    generate_enhanced_svg_to_prec(
+        data,
+        writer,
+        crate::bezier_fitter::DEFAULT_COORDINATE_PRECISION,
+    )
 }
 
 /// Build a `<linearGradient>`/`<radialGradient>` def string with the given id.
@@ -985,13 +1036,7 @@ fn extend_gradient_endpoints(
         }
         DetectedGradient::Radial(rad) => {
             // Extend radius to cover the farthest image corner from the center.
-            let corners = [
-                (0.0, 0.0),
-                (w, 0.0),
-                (0.0, h),
-                (w, h),
-                (rad.cx, rad.cy),
-            ];
+            let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h), (rad.cx, rad.cy)];
             let max_r = corners
                 .iter()
                 .map(|&(cx, cy)| ((cx - rad.cx).powi(2) + (cy - rad.cy).powi(2)).sqrt())
@@ -1085,7 +1130,13 @@ fn gradient_is_similar(
                 return false;
             }
             // Colors: start/end may be swapped (eigenvector sign is arbitrary).
-            colors_compatible(a.start_color, a.end_color, b.start_color, b.end_color, COLOR_TOL)
+            colors_compatible(
+                a.start_color,
+                a.end_color,
+                b.start_color,
+                b.end_color,
+                COLOR_TOL,
+            )
         }
         (DetectedGradient::Radial(a), DetectedGradient::Radial(b)) => {
             // Centers should be reasonably close.
@@ -1093,7 +1144,13 @@ fn gradient_is_similar(
             if dc > (a.r + b.r).max(50.0) * 0.5 {
                 return false;
             }
-            colors_compatible(a.start_color, a.end_color, b.start_color, b.end_color, COLOR_TOL)
+            colors_compatible(
+                a.start_color,
+                a.end_color,
+                b.start_color,
+                b.end_color,
+                COLOR_TOL,
+            )
         }
         _ => false,
     }
@@ -1127,7 +1184,8 @@ fn seen_iter_matching_similar(
     g: &crate::gradient_detector::DetectedGradient,
     seen: &[(crate::gradient_detector::DetectedGradient, String)],
 ) -> Option<String> {
-    seen.iter().find_map(|(g2, id)| gradient_is_similar(g, g2).then_some(id.clone()))
+    seen.iter()
+        .find_map(|(g2, id)| gradient_is_similar(g, g2).then_some(id.clone()))
 }
 
 /// Incrementally write enhanced SVG to any `Write` implementor with
@@ -1154,7 +1212,10 @@ pub fn generate_enhanced_svg_to_prec<W: Write>(
     let bg = data.background_color;
     let bg_hex = format!("#{:02x}{:02x}{:02x}", bg.0, bg.1, bg.2);
     let bg_opacity = if bg.3 < 255 {
-        format!(" fill-opacity=\"{}\"", (bg.3 as f64 / 255.0 * 100.0).round() / 100.0)
+        format!(
+            " fill-opacity=\"{}\"",
+            (bg.3 as f64 / 255.0 * 100.0).round() / 100.0
+        )
     } else {
         String::new()
     };
@@ -1175,8 +1236,22 @@ pub fn generate_enhanced_svg_to_prec<W: Write>(
 
     for (path_idx, path) in data.paths.iter().enumerate() {
         if path.stroke_only {
-            // Close any open fill-color group before emitting a stroke-only path
-            // (stroke-only paths are never wrapped in <g>, so they sit at top level).
+            // Flush any pending fill group first: the stroke-only path is
+            // emitted immediately, so without this the merged fill <path>
+            // would be written after it and paint over the outline.
+            if has_data {
+                flush_fill_group(
+                    writer,
+                    &scratch,
+                    current_color.unwrap(),
+                    &current_gradient_id,
+                    &current_hex,
+                    data.group_by_color,
+                    &mut group_open,
+                )?;
+                scratch.clear();
+                has_data = false;
+            }
             if group_open {
                 writeln!(writer, "  </g>")?;
                 group_open = false;
@@ -1204,37 +1279,37 @@ pub fn generate_enhanced_svg_to_prec<W: Write>(
         }
 
         let path_color = path.color;
+        // Group key is (color, gradient): paths sharing a color but carrying
+        // different gradients must not merge into one <path>, or all but the
+        // first gradient would be silently dropped.
+        let path_gradient_id = gradient_ids.get(&path_idx).cloned();
 
-        if current_color != Some(path_color) {
-            // Flush previous color group
+        if current_color != Some(path_color) || current_gradient_id != path_gradient_id {
+            // Flush previous color/gradient group
             if has_data {
-                let alpha = current_color.map(|c| c.3).unwrap_or(255);
-                let opacity_attr = if alpha < 255 {
-                    let op = (alpha as f64 / 255.0 * 100.0).round() / 100.0;
-                    format!(" fill-opacity=\"{}\" stroke-opacity=\"{}\"", op, op)
-                } else {
-                    String::new()
-                };
-                let fill_attr = match &current_gradient_id {
-                    Some(id) => format!("fill=\"url(#{})\"", id),
-                    None => format!("fill=\"{}\"", current_hex),
-                };
-                write!(
+                flush_fill_group(
                     writer,
-                    r#"  <path {} stroke="{}" stroke-width="0.5" stroke-linejoin="round"{} d=""#,
-                    fill_attr, current_hex, opacity_attr
+                    &scratch,
+                    current_color.unwrap(),
+                    &current_gradient_id,
+                    &current_hex,
+                    data.group_by_color,
+                    &mut group_open,
                 )?;
-                writer.write_all(&scratch)?;
-                writeln!(writer, r#""/>"#)?;
-                if data.group_by_color {
-                    writeln!(writer, "  </g>")?;
-                    group_open = false;
-                }
+                scratch.clear();
+            }
+            // Close a <g> left open by a group that produced no path data.
+            if group_open {
+                writeln!(writer, "  </g>")?;
+                group_open = false;
             }
 
             current_color = Some(path_color);
-            current_gradient_id = gradient_ids.get(&path_idx).cloned();
-            current_hex = format!("#{:02x}{:02x}{:02x}", path_color.0, path_color.1, path_color.2);
+            current_gradient_id = path_gradient_id;
+            current_hex = format!(
+                "#{:02x}{:02x}{:02x}",
+                path_color.0, path_color.1, path_color.2
+            );
             if data.group_by_color {
                 writeln!(writer, r#"  <g data-img2svg-color="{}">"#, current_hex)?;
                 group_open = true;
@@ -1263,38 +1338,73 @@ pub fn generate_enhanced_svg_to_prec<W: Write>(
         }
     }
 
-    // Flush final color group
+    // Flush final color/gradient group
     if has_data {
-        let alpha = current_color.map(|c| c.3).unwrap_or(255);
-        let opacity_attr = if alpha < 255 {
-            let op = (alpha as f64 / 255.0 * 100.0).round() / 100.0;
-            format!(" fill-opacity=\"{}\" stroke-opacity=\"{}\"", op, op)
-        } else {
-            String::new()
-        };
-        let fill_attr = match &current_gradient_id {
-            Some(id) => format!("fill=\"url(#{})\"", id),
-            None => format!("fill=\"{}\"", current_hex),
-        };
-        write!(
+        flush_fill_group(
             writer,
-            r#"  <path {} stroke="{}" stroke-width="0.5" stroke-linejoin="round"{} d=""#,
-            fill_attr, current_hex, opacity_attr
+            &scratch,
+            current_color.unwrap(),
+            &current_gradient_id,
+            &current_hex,
+            data.group_by_color,
+            &mut group_open,
         )?;
-        writer.write_all(&scratch)?;
-        writeln!(writer, r#""/>"#)?;
-        if data.group_by_color && group_open {
-            writeln!(writer, "  </g>")?;
-        }
+    }
+    // A trailing group can open <g> yet emit no path data (all contours
+    // degenerate) — close it so the document stays well-formed.
+    if group_open {
+        writeln!(writer, "  </g>")?;
     }
 
     writeln!(writer, "</svg>")?;
     Ok(())
 }
 
+/// Write one merged fill `<path>` (plus closing `</g>` when grouping by
+/// color) for the accumulated `scratch` path data. Shared by the
+/// color/gradient-change flush, the stroke-only flush, and the final flush.
+#[allow(clippy::too_many_arguments)]
+fn flush_fill_group<W: Write>(
+    writer: &mut W,
+    scratch: &[u8],
+    color: (u8, u8, u8, u8),
+    gradient_id: &Option<String>,
+    hex: &str,
+    group_by_color: bool,
+    group_open: &mut bool,
+) -> Result<()> {
+    let alpha = color.3;
+    let opacity_attr = if alpha < 255 {
+        let op = (alpha as f64 / 255.0 * 100.0).round() / 100.0;
+        format!(" fill-opacity=\"{}\" stroke-opacity=\"{}\"", op, op)
+    } else {
+        String::new()
+    };
+    let fill_attr = match gradient_id {
+        Some(id) => format!("fill=\"url(#{})\"", id),
+        None => format!("fill=\"{}\"", hex),
+    };
+    write!(
+        writer,
+        r#"  <path {} stroke="{}" stroke-width="0.5" stroke-linejoin="round"{} d=""#,
+        fill_attr, hex, opacity_attr
+    )?;
+    writer.write_all(scratch)?;
+    writeln!(writer, r#""/>"#)?;
+    if group_by_color && *group_open {
+        writeln!(writer, "  </g>")?;
+        *group_open = false;
+    }
+    Ok(())
+}
+
 /// Write enhanced SVG to a file incrementally (low memory footprint).
 pub fn write_enhanced_svg(data: &EnhancedVectorData, output_path: &std::path::Path) -> Result<()> {
-    write_enhanced_svg_prec(data, output_path, crate::bezier_fitter::DEFAULT_COORDINATE_PRECISION)
+    write_enhanced_svg_prec(
+        data,
+        output_path,
+        crate::bezier_fitter::DEFAULT_COORDINATE_PRECISION,
+    )
 }
 
 /// Write enhanced SVG to a file incrementally with user-controlled
@@ -1623,21 +1733,19 @@ mod tests {
 
     #[test]
     fn test_enhanced_svg_with_alpha() {
-        let paths = vec![
-            EnhancedPath {
-                curves: vec![BezierCurve {
-                    start: Point { x: 0.0, y: 0.0 },
-                    control1: Point { x: 1.0, y: 1.0 },
-                    control2: Point { x: 2.0, y: 1.0 },
-                    end: Point { x: 3.0, y: 0.0 },
-                }],
-                color: (255, 0, 0, 128),
-                area: 100,
-                svg_override: None,
-                gradient: None,
-                stroke_only: false,
-            },
-        ];
+        let paths = vec![EnhancedPath {
+            curves: vec![BezierCurve {
+                start: Point { x: 0.0, y: 0.0 },
+                control1: Point { x: 1.0, y: 1.0 },
+                control2: Point { x: 2.0, y: 1.0 },
+                end: Point { x: 3.0, y: 0.0 },
+            }],
+            color: (255, 0, 0, 128),
+            area: 100,
+            svg_override: None,
+            gradient: None,
+            stroke_only: false,
+        }];
         let data = EnhancedVectorData {
             width: 10,
             height: 10,
@@ -1778,7 +1886,10 @@ mod tests {
                 img.pixels[y * 100 + x] = rgb::RGBA8::new(255, 255, 0, 255);
             }
         }
-        let opts = EnhancedOptions { autotrace: true, ..Default::default() };
+        let opts = EnhancedOptions {
+            autotrace: true,
+            ..Default::default()
+        };
         let tuned = autotune_options(&img, &opts);
         assert_eq!(tuned.num_colors, 8);
         assert!(tuned.logo_mode);
@@ -1793,12 +1904,28 @@ mod tests {
         for i in 0..(50 * 50) {
             pixels.push(rgb::RGBA8::new((i % 64) as u8, 128, 128, 255));
         }
-        let img = ImageData { width: 50, height: 50, pixels };
-        let opts = EnhancedOptions { autotrace: true, ..Default::default() };
+        let img = ImageData {
+            width: 50,
+            height: 50,
+            pixels,
+        };
+        let opts = EnhancedOptions {
+            autotrace: true,
+            ..Default::default()
+        };
         let tuned = autotune_options(&img, &opts);
         assert_eq!(tuned.num_colors, 12);
         assert_eq!(tuned.min_region_area, 10);
         assert!(!tuned.logo_mode);
+    }
+
+    #[test]
+    fn test_default_min_region_area_preserves_small_features() {
+        // Regression: default was 20, which deleted intentional small regions
+        // (very_complex.png scattered shapes; rasterized RMSE 75 -> 37 after
+        // lowering to 4). Keep this pinned so the default can't silently
+        // drift back into detail-destroying territory.
+        assert_eq!(EnhancedOptions::default().min_region_area, 4);
     }
 
     #[test]
@@ -1811,8 +1938,15 @@ mod tests {
             let b = ((i / 65_536) % 256) as u8;
             pixels.push(rgb::RGBA8::new(r, g, b, 255));
         }
-        let img = ImageData { width: 200, height: 200, pixels };
-        let opts = EnhancedOptions { autotrace: true, ..Default::default() };
+        let img = ImageData {
+            width: 200,
+            height: 200,
+            pixels,
+        };
+        let opts = EnhancedOptions {
+            autotrace: true,
+            ..Default::default()
+        };
         let tuned = autotune_options(&img, &opts);
         assert_eq!(tuned.num_colors, 16);
         assert!(tuned.preprocess);
@@ -1829,7 +1963,11 @@ mod tests {
                 pixels.push(rgb::RGBA8::new((x * 6) as u8, (y * 6) as u8, 128, 255));
             }
         }
-        let img = ImageData { width: 40, height: 40, pixels };
+        let img = ImageData {
+            width: 40,
+            height: 40,
+            pixels,
+        };
         let data = vectorize_enhanced(
             &img,
             &EnhancedOptions {
@@ -1845,7 +1983,10 @@ mod tests {
             let mut max = 0;
             for attr in svg.split("d=\"").skip(1) {
                 let d = attr.split('"').next().unwrap_or("");
-                for token in d.split(['M', 'L', 'C', 'Z', ' ', ',']).filter(|t| !t.is_empty()) {
+                for token in d
+                    .split(['M', 'L', 'C', 'Z', ' ', ','])
+                    .filter(|t| !t.is_empty())
+                {
                     if let Some(dot) = token.find('.') {
                         max = max.max(token.len() - dot - 1);
                     }
@@ -1867,7 +2008,10 @@ mod tests {
             p1.len()
         );
         // Default writer matches the historical 2-decimal behavior.
-        assert_eq!(generate_enhanced_svg(&data), generate_enhanced_svg_prec(&data, 2));
+        assert_eq!(
+            generate_enhanced_svg(&data),
+            generate_enhanced_svg_prec(&data, 2)
+        );
     }
 
     #[test]
@@ -1880,7 +2024,11 @@ mod tests {
                 pixels[y * 40 + x] = rgb::RGBA8::new(t, t, t, 255);
             }
         }
-        let img = ImageData { width: 40, height: 40, pixels };
+        let img = ImageData {
+            width: 40,
+            height: 40,
+            pixels,
+        };
         let opts = |gradients: bool| EnhancedOptions {
             num_colors: 8,
             preprocess: false,
@@ -1898,7 +2046,10 @@ mod tests {
         let svg = generate_enhanced_svg(&data);
         assert!(svg.contains("<defs>"), "defs block missing: {}", svg);
         assert!(svg.contains("<linearGradient"), "linearGradient missing");
-        assert!(svg.contains("fill=\"url(#img2svg-grad-"), "gradient fill missing");
+        assert!(
+            svg.contains("fill=\"url(#img2svg-grad-"),
+            "gradient fill missing"
+        );
         // <defs> must be emitted before the first <path>.
         let defs_pos = svg.find("<defs>").expect("defs present");
         let path_pos = svg.find("<path").expect("path present");
@@ -1970,18 +2121,29 @@ mod tests {
     fn test_gradient_is_similar_same_variant() {
         use crate::gradient_detector::{DetectedGradient, LinearGradient, RadialGradient};
         let lin_a = DetectedGradient::Linear(LinearGradient {
-            x1: 0.0, y1: 0.0, x2: 100.0, y2: 100.0,
-            start_color: (0, 0, 0, 255), end_color: (255, 255, 255, 255),
+            x1: 0.0,
+            y1: 0.0,
+            x2: 100.0,
+            y2: 100.0,
+            start_color: (0, 0, 0, 255),
+            end_color: (255, 255, 255, 255),
             error: 1.0,
         });
         let lin_b = DetectedGradient::Linear(LinearGradient {
-            x1: 5.0, y1: 5.0, x2: 95.0, y2: 95.0,
-            start_color: (10, 10, 10, 255), end_color: (245, 245, 245, 255),
+            x1: 5.0,
+            y1: 5.0,
+            x2: 95.0,
+            y2: 95.0,
+            start_color: (10, 10, 10, 255),
+            end_color: (245, 245, 245, 255),
             error: 1.5,
         });
         let rad = DetectedGradient::Radial(RadialGradient {
-            cx: 50.0, cy: 50.0, r: 50.0,
-            start_color: (0, 0, 0, 255), end_color: (255, 255, 255, 255),
+            cx: 50.0,
+            cy: 50.0,
+            r: 50.0,
+            start_color: (0, 0, 0, 255),
+            end_color: (255, 255, 255, 255),
             error: 1.0,
         });
         // Same variant → similar
@@ -1997,30 +2159,149 @@ mod tests {
         // Two paths with similar-but-not-identical linear gradients should
         // share a single gradient def, reducing the <defs> count.
         let lin_a = DetectedGradient::Linear(LinearGradient {
-            x1: 0.0, y1: 0.0, x2: 100.0, y2: 100.0,
-            start_color: (10, 20, 30, 255), end_color: (240, 230, 220, 255),
+            x1: 0.0,
+            y1: 0.0,
+            x2: 100.0,
+            y2: 100.0,
+            start_color: (10, 20, 30, 255),
+            end_color: (240, 230, 220, 255),
             error: 1.0,
         });
         let lin_b = DetectedGradient::Linear(LinearGradient {
-            x1: 0.0, y1: 0.0, x2: 100.0, y2: 100.0,
-            start_color: (12, 22, 32, 255), end_color: (238, 228, 218, 255),
+            x1: 0.0,
+            y1: 0.0,
+            x2: 100.0,
+            y2: 100.0,
+            start_color: (12, 22, 32, 255),
+            end_color: (238, 228, 218, 255),
             error: 1.1,
         });
         let paths = vec![
             EnhancedPath {
-                curves: Vec::new(), color: (1, 1, 1, 255), area: 100,
-                svg_override: None, gradient: Some(lin_a), stroke_only: false,
+                curves: Vec::new(),
+                color: (1, 1, 1, 255),
+                area: 100,
+                svg_override: None,
+                gradient: Some(lin_a),
+                stroke_only: false,
             },
             EnhancedPath {
-                curves: Vec::new(), color: (2, 2, 2, 255), area: 200,
-                svg_override: None, gradient: Some(lin_b), stroke_only: false,
+                curves: Vec::new(),
+                color: (2, 2, 2, 255),
+                area: 200,
+                svg_override: None,
+                gradient: Some(lin_b),
+                stroke_only: false,
             },
         ];
         let (defs, ids) = collect_gradient_defs(&paths);
         // Same variant (Linear) → merged into one def
-        assert_eq!(defs.matches("<linearGradient").count(), 1, "should produce 1 merged def, got: {}", defs);
+        assert_eq!(
+            defs.matches("<linearGradient").count(),
+            1,
+            "should produce 1 merged def, got: {}",
+            defs
+        );
         // Both paths map to the same gradient id
-        assert_eq!(ids.get(&0), ids.get(&1), "both paths should share the same gradient id");
+        assert_eq!(
+            ids.get(&0),
+            ids.get(&1),
+            "both paths should share the same gradient id"
+        );
         assert_eq!(ids.len(), 2, "both paths should have ids");
+    }
+
+    #[test]
+    fn test_same_color_different_gradients_emit_separate_paths() {
+        // Two same-color paths with dissimilar gradients must NOT merge into
+        // one <path>: each needs its own fill="url(#...)".
+        use crate::gradient_detector::{DetectedGradient, LinearGradient};
+        let horiz = DetectedGradient::Linear(LinearGradient {
+            x1: 0.0,
+            y1: 50.0,
+            x2: 100.0,
+            y2: 50.0,
+            start_color: (0, 0, 0, 255),
+            end_color: (255, 255, 255, 255),
+            error: 1.0,
+        });
+        let vert = DetectedGradient::Linear(LinearGradient {
+            x1: 50.0,
+            y1: 0.0,
+            x2: 50.0,
+            y2: 100.0,
+            start_color: (200, 0, 0, 255),
+            end_color: (0, 0, 200, 255),
+            error: 1.0,
+        });
+        let mk = |gradient: DetectedGradient| EnhancedPath {
+            curves: vec![BezierCurve {
+                start: Point { x: 0.0, y: 0.0 },
+                control1: Point { x: 0.0, y: 10.0 },
+                control2: Point { x: 10.0, y: 10.0 },
+                end: Point { x: 10.0, y: 0.0 },
+            }],
+            color: (128, 128, 128, 255),
+            area: 100,
+            svg_override: None,
+            gradient: Some(gradient),
+            stroke_only: false,
+        };
+        let data = EnhancedVectorData {
+            width: 100,
+            height: 100,
+            background_color: (255, 255, 255, 255),
+            paths: vec![mk(horiz), mk(vert)],
+            group_by_color: false,
+        };
+        let svg = generate_enhanced_svg(&data);
+        // Two distinct gradient defs and two <path> elements, each bound to
+        // its own gradient — not one merged path.
+        assert_eq!(svg.matches("<linearGradient").count(), 2, "{}", svg);
+        assert_eq!(svg.matches("<path ").count(), 2, "{}", svg);
+        assert!(svg.contains("fill=\"url(#img2svg-grad-0)\""), "{}", svg);
+        assert!(svg.contains("fill=\"url(#img2svg-grad-1)\""), "{}", svg);
+    }
+
+    #[test]
+    fn test_stroke_only_path_does_not_reorder_fill_groups() {
+        // A stroke-only path emitted between two same-color fill paths must
+        // not cause the fill data to be written after the stroke (which would
+        // paint the fill over the outline).
+        let mk_fill = || EnhancedPath {
+            curves: vec![BezierCurve {
+                start: Point { x: 0.0, y: 0.0 },
+                control1: Point { x: 0.0, y: 10.0 },
+                control2: Point { x: 10.0, y: 10.0 },
+                end: Point { x: 10.0, y: 0.0 },
+            }],
+            color: (255, 0, 0, 255),
+            area: 100,
+            svg_override: None,
+            gradient: None,
+            stroke_only: false,
+        };
+        let stroke = EnhancedPath {
+            curves: Vec::new(),
+            color: (128, 0, 0, 255),
+            area: 10,
+            svg_override: Some("M1,1L2,2".to_string()),
+            gradient: None,
+            stroke_only: true,
+        };
+        let data = EnhancedVectorData {
+            width: 20,
+            height: 20,
+            background_color: (255, 255, 255, 255),
+            paths: vec![mk_fill(), stroke, mk_fill()],
+            group_by_color: false,
+        };
+        let svg = generate_enhanced_svg(&data);
+        let stroke_pos = svg.find("fill=\"none\" stroke=").expect("stroke path");
+        // Both red fills must be split around the stroke: one before, one after.
+        let before = svg[..stroke_pos].matches("fill=\"#ff0000\"").count();
+        let after = svg[stroke_pos..].matches("fill=\"#ff0000\"").count();
+        assert_eq!(before, 1, "expected one fill before stroke: {}", svg);
+        assert_eq!(after, 1, "expected one fill after stroke: {}", svg);
     }
 }

@@ -29,27 +29,23 @@
 /// Cubic Bézier curve fitting with Newton-Raphson reparameterization.
 pub mod bezier_fitter;
 pub use bezier_fitter::{
-    clamp_precision, optimize_bezier_curves_with_tolerance, DEFAULT_COORDINATE_PRECISION,
-    DEFAULT_OPTIMIZE_TOLERANCE,
+    DEFAULT_COORDINATE_PRECISION, DEFAULT_OPTIMIZE_TOLERANCE, clamp_precision,
+    optimize_bezier_curves_with_tolerance,
 };
+/// Centerline tracing for line art mode.
+pub mod centerline_tracer;
+/// Potrace-style despeckle: remove small color islands before contour extraction.
+pub mod despeckle;
 /// Sobel edge detection for gradient-based edge maps.
 pub mod edge_detector;
 /// K-means++ initialization and edge-aware color quantization.
 pub mod enhanced_quantizer;
 /// Enhanced vectorization pipeline: marching squares → Bézier curves.
 pub mod enhanced_vectorizer;
-/// Potrace-style despeckle: remove small color islands before contour extraction.
-pub mod despeckle;
-/// Centerline tracing for line art mode.
-pub mod centerline_tracer;
 /// EPS/PDF/AI vector export.
 pub mod eps_generator;
 /// DXF/GeoJSON/Gimppath vector export.
 pub mod extra_backends;
-/// Logo fill + outline separation.
-pub mod logo_pipeline;
-/// HTML parameter tuning grid generator.
-pub mod tune;
 /// Linear and radial gradient detection for smoother SVG gradient fills.
 pub mod gradient_detector;
 /// Comprehensive image processing filters (noise reduction, edge enhancement,
@@ -57,6 +53,8 @@ pub mod gradient_detector;
 pub mod image_filters;
 /// Image loading, auto-resize, and median-cut color quantization.
 pub mod image_processor;
+/// Logo fill + outline separation.
+pub mod logo_pipeline;
 /// Visvalingam-Whyatt simplification with corner preservation.
 pub mod path_simplifier;
 /// LUT bilateral filter and color reduction for photo preprocessing.
@@ -65,50 +63,53 @@ pub mod preprocessor;
 pub mod region_extractor;
 /// SVG generation with compact output and alpha channel support.
 pub mod svg_generator;
+/// HTML parameter tuning grid generator.
+pub mod tune;
 /// Original pipeline: marching squares, Gaussian smoothing, RDP simplification.
 pub mod vectorizer;
+/// Watershed segmentation: edge-aware region forming (alternative to k-means).
+pub mod watershed;
 
 /// Re-export anyhow Result for convenience.
 pub use anyhow::Result;
+/// Re-export photo preprocessing functions.
+pub use despeckle::despeckle;
 /// Re-export enhanced vectorization pipeline types and functions.
 pub use enhanced_vectorizer::{
+    DEFAULT_CURVE_TOLERANCE, EnhancedOptions, EnhancedPath, EnhancedVectorData, RecolorMethod,
+    SegmentationMode,
     generate_enhanced_svg, generate_enhanced_svg_prec, generate_enhanced_svg_to,
     generate_enhanced_svg_to_prec, vectorize_enhanced, write_enhanced_svg, write_enhanced_svg_prec,
-    EnhancedOptions, EnhancedPath, EnhancedVectorData, RecolorMethod, DEFAULT_CURVE_TOLERANCE,
-};
-/// Re-export image filter functions and types.
-pub use gradient_detector::{
-    detect_gradient, detect_linear_gradient, detect_radial_gradient, DetectedGradient,
-    LinearGradient, RadialGradient,
-};
-pub use image_filters::{
-    mean_shift_filter, median_filter, prewitt_edge_detection, quantize_from_labels,
-    roberts_edge_detection, slic_superpixels, watershed_segment, weighted_median_filter,
-    AdaptiveThreshold, AdaptiveToneMapper, CannyEdgeDetector, ColorOps, ColorTemperature,
-    EmbossFilter, GammaCorrection, HighBoostFilter, HistogramEqualizer, LaplacianSharpen,
-    MorphologyKind, MorphologyOp, NonLocalMeans, OtsuThreshold, PeronaMalik, Saturation,
-    SepiaFilter, SmartThreshold, UnsharpMask, VignetteFilter, VintageFilter, CLAHE, HSL, LAB,
 };
 pub use eps_generator::{
-    write_enhanced_ai, write_enhanced_eps, write_enhanced_output, write_enhanced_output_prec,
-    write_enhanced_pdf, write_multi_page_pdf, write_vectorized_eps, EnhancedOutputFormat,
+    EnhancedOutputFormat, write_enhanced_ai, write_enhanced_eps, write_enhanced_output,
+    write_enhanced_output_prec, write_enhanced_pdf, write_multi_page_pdf, write_vectorized_eps,
 };
-pub use extra_backends::{
-    write_enhanced_dxf, write_enhanced_geojson, write_enhanced_gimppath,
+pub use extra_backends::{write_enhanced_dxf, write_enhanced_geojson, write_enhanced_gimppath};
+/// Re-export image filter functions and types.
+pub use gradient_detector::{
+    DetectedGradient, LinearGradient, RadialGradient, detect_gradient, detect_linear_gradient,
+    detect_radial_gradient,
+};
+pub use image_filters::{
+    AdaptiveThreshold, AdaptiveToneMapper, CLAHE, CannyEdgeDetector, ColorOps, ColorTemperature,
+    EmbossFilter, GammaCorrection, HSL, HighBoostFilter, HistogramEqualizer, LAB, LaplacianSharpen,
+    MorphologyKind, MorphologyOp, NonLocalMeans, OtsuThreshold, PeronaMalik, Saturation,
+    SepiaFilter, SmartThreshold, UnsharpMask, VignetteFilter, VintageFilter, mean_shift_filter,
+    median_filter, prewitt_edge_detection, quantize_from_labels, roberts_edge_detection,
+    slic_superpixels, watershed_segment, weighted_median_filter,
 };
 /// Re-export image loading and quantization functions.
 pub use image_processor::{
-    cmyk_to_rgb, detect_color_space, image_data_from_cmyk, load_animated_gif, load_image,
-    quantize_colors, ColorSpace, GifFrame, ImageData,
+    ColorSpace, GifFrame, ImageData, cmyk_to_rgb, detect_color_space, image_data_from_cmyk,
+    load_animated_gif, load_image, quantize_colors,
 };
-/// Re-export photo preprocessing functions.
-pub use despeckle::despeckle;
 /// Re-export SVG generation functions.
 pub use svg_generator::{
     generate_svg, generate_svg_advanced, generate_svg_to, write_multi_path_to, write_subpath_to,
 };
 /// Re-export original vectorization pipeline types and functions.
-pub use vectorizer::{vectorize, Curve, Point, VectorizedData};
+pub use vectorizer::{Curve, Point, VectorizedData, vectorize};
 
 /// Options for image to SVG conversion
 #[derive(Debug, Clone)]
@@ -238,8 +239,19 @@ pub fn is_supported_image(path: &std::path::Path) -> bool {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         matches!(
             ext.to_lowercase().as_str(),
-            "bmp" | "png" | "jpg" | "jpeg" | "gif" | "ico" | "tiff" | "tif" | "webp" | "pnm"
-                | "tga" | "dds" | "farbfeld"
+            "bmp"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "ico"
+                | "tiff"
+                | "tif"
+                | "webp"
+                | "pnm"
+                | "tga"
+                | "dds"
+                | "farbfeld"
         )
     } else {
         false

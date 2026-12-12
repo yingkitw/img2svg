@@ -1,5 +1,5 @@
 use crate::image_processor::Result;
-use crate::vectorizer::{has_holes, Point, VectorizedData};
+use crate::vectorizer::{Point, VectorizedData, has_holes};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -33,7 +33,11 @@ pub fn generate_svg_to<W: Write>(vectorized_data: &VectorizedData, writer: &mut 
         } else if !curve.points.is_empty() {
             write_subpath_to(writer, &curve.points, curve.is_closed)?;
         } else {
-            writeln!(writer, "\" fill=\"{}\"{} stroke=\"none\"/>", color_str, opacity_attr)?;
+            writeln!(
+                writer,
+                "\" fill=\"{}\"{} stroke=\"none\"/>",
+                color_str, opacity_attr
+            )?;
             continue;
         };
 

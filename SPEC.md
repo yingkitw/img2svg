@@ -9,26 +9,28 @@ Convert raster images (PNG, JPEG, etc.) to scalable vector graphics (SVG) with f
   - `--input` / `-i`: Input image file or directory (batch mode)
   - `--output` / `-o`: Output SVG file or directory
   - `--max-size`: Auto-resize images exceeding this dimension (default: 4096)
-  - `--colors` / `-c`: Number of colors for quantization (1-64, default: 16)
-  - `--threshold` / `-t`: Edge detection threshold (0.0-1.0, default: 0.1)
-  - `--smooth` / `-s`: Path smoothing level (0-10, default: 5)
+  - `--colors` / `-c`: Number of colors for quantization (default: 16; MCP schema enforces 1-64)
+  - `--threshold` / `-t`: Edge detection threshold (default: 0.1; MCP schema enforces 0.0-1.0; **`--original` only**)
+  - `--smooth` / `-s`: Path smoothing level (default: 5; MCP schema enforces 0-10; **`--original` only**)
   - `--preprocess` / `-p`: Apply edge-preserving smoothing and color reduction
   - `--original`: Use original pipeline (line segments, RDP simplification)
   - `--hierarchical`: Enable hierarchical decomposition (original pipeline only)
   - `--advanced` / `-a`: Use advanced SVG generation (original pipeline only)
   - `--preset`: Tuned parameter bundle — `logo`, `photo`, or `icon` (explicit `-c`/`-s`/`-t`/`-p` override preset values)
   - `--superpixel`: SLIC superpixel segmentation instead of k-means quantization
+  - `--segmentation`: Region segmentation for quantization — `kmeans` (default) or `watershed` (edge-aware flood of the Sobel gradient map → border snap → outlier carve → tone clustering; fewer, cleaner paths on detailed images; skips majority-vote smoothing since regions are already edge-aligned)
+  - `--watershed`: Shorthand for `--segmentation watershed` (conflicts with `--segmentation`)
   - `--centerline`: Centerline/stroke tracing for line art
   - `--optimize-corners`: Potrace-style Bézier corner optimization
   - `--optimize-curves`: Potrace `-O` style merge of nearly-linear curve segments
   - `--optimize-tolerance`: Merge tolerance in pixels for `--optimize-curves` (default 1.5; higher merges more)
   - `--logo-mode`: Separate fill regions and outline strokes (auto-enabled for `--preset logo`)
-  - `--min-region-area`: Despeckle threshold in pixels (default 20; Potrace turdsize equivalent)
+  - `--min-region-area`: Despeckle threshold in pixels (default 4; Potrace turdsize equivalent — lowered from 20 in 2026-12 because 20 deleted intentional small features: measured RMSE 75→37 on very_complex.png fixture)
   - `--no-despeckle`: Disable despeckle pass
   - `--tune`: Generate HTML parameter comparison grid
   - `--progress`: Show stage-based progress bar on stderr during vectorization
   - `--autotrace`: Auto-select tuning parameters (colors, smoothing, simplification, preprocess, optimizations) based on image characteristics
-   - `--format`: Output format — `svg`, `eps`, `pdf`, `ai`, `dxf`, `geo-json`, or `gimppath` (default `svg`; inferred from `-o` extension). Enhanced pipeline supports all formats; with `--original`, only `svg`/`eps` are written directly (other formats fall back to SVG with a note)
+  - `--format`: Output format — `svg`, `eps`, `pdf`, `ai`, `dxf`, `geo-json`, or `gimppath` (default `svg`; inferred from `-o` extension). Enhanced pipeline supports all formats; with `--original`, only `svg`/`eps` are written directly (other formats fall back to SVG with a note)
    - `--precision`: Decimal places for SVG path coordinates, 1-6 (default 2; enhanced pipeline only; lower values shrink output)
    - `--quality-preset`: Human-readable precision preset (`low`=1, `medium`=2, `high`=6); overrides `--precision` when set
    - `--curve-tolerance`: Bézier fitting strictness in pixels (default 2.0); higher values produce fewer, gentler segments (always effective in the enhanced pipeline; composes with `--optimize-curves` post-fit merging)
@@ -37,6 +39,7 @@ Convert raster images (PNG, JPEG, etc.) to scalable vector graphics (SVG) with f
    - `--group-by-color`: Wrap each color group in `<g data-img2svg-color="#hex">` for Inkscape-style hierarchical layers (default off)
    - `--no-subpixel-contours`: Disable interpolated (sub-pixel) marching squares; sub-pixel contours are on by default for smoother diagonal/curved boundaries
    - `--recolor-mode`: How to derive each region's display color from the original pixels — `mean` (default), `median`, or `mode`; median/mode avoid muddy averaged colors in flat-color graphics
+   - `--seed`: RNG seed for k-means++ quantization (enhanced pipeline only; ignored by `--original`, `--centerline`, and `--superpixel`). Same seed + same input produces deterministic, byte-identical SVG output; omit for a random seed each run
 
 ### MCP Tool (`convert_image_to_svg`)
 - Default pipeline: **enhanced Bézier** (matches CLI without `--original`)
@@ -44,7 +47,8 @@ Convert raster images (PNG, JPEG, etc.) to scalable vector graphics (SVG) with f
 - `legacy` (boolean, default false): median-cut / RDP line-segment pipeline
 - `num_colors`, `preprocess` (default true), `preset` (`logo`|`photo`|`icon`)
 - `centerline`, `logo_mode`, `superpixel`, `optimize_corners`, `optimize_curves` (booleans)
-- `min_region_area` (integer, default 20): despeckle threshold
+- `segmentation` (string, `kmeans` | `watershed`, default `kmeans`): edge-aware watershed region segmentation for quantization
+- `min_region_area` (integer, default 4): despeckle threshold
 - `coordinate_precision` (integer, 1-6, default 2): SVG path coordinate decimals
 - `optimize_tolerance` (number, default 1.5): merge tolerance for `optimize_curves`
 - `curve_tolerance` (number, default 2.0): Bézier fitting strictness — higher values produce fewer, gentler segments
@@ -52,6 +56,7 @@ Convert raster images (PNG, JPEG, etc.) to scalable vector graphics (SVG) with f
 - `subpixel_contours` (boolean, default true): interpolated marching squares for smoother contours
 - `recolor_method` (string, default `mean`): `mean`, `median`, or `mode` for region display colors
 - `group_by_color` (boolean, default false): wrap each fill-color group in `<g data-img2svg-color="#hex">` for Inkscape-style hierarchical layers (SVG output)
+- `seed` (integer ≥ 0, optional): RNG seed for k-means quantization — deterministic output for a fixed seed; omit for random
 - `output_format`: `svg`, `eps`, `pdf`, or `ai` (default `svg`, or inferred from output path extension)
 - `smooth_level`, `threshold` (legacy only)
 - `max_size`, `progress_token`
@@ -83,7 +88,7 @@ Convert raster images (PNG, JPEG, etc.) to scalable vector graphics (SVG) with f
 3. **[Auto] Detect** → Count unique colors, determine adaptive target (256/128/64)
 4. **[Auto] Preprocess** → LUT bilateral filter for photos (auto-detected when >10000 colors)
 5. **Edge detect** → `edge_detector::detect_edges_sobel` → Sobel gradient edge map
-6. **Quantize** → `enhanced_quantizer::quantize_edge_aware` → K-means++ init → k-means refine (empty-cluster reseeding, alpha-aware distance) → majority-vote smoothing
+6. **Quantize** → `enhanced_quantizer::quantize_edge_aware` → K-means++ init → k-means refine (empty-cluster reseeding, alpha-aware distance) → majority-vote smoothing; or `watershed::quantize_watershed` when `--segmentation watershed` (gradient-map flood → border snap → outlier carve → tone clustering, no smoothing pass)
 7. **Recolor** → Representative original color per quantized region (`--recolor-mode mean|median|mode`) for richer color fidelity
 8. **Contour** → `vectorizer::marching_squares_contours` (or `marching_squares_contours_interp` with a Gaussian-smoothed field when `subpixel_contours`) → Per-color binary mask → sub-pixel contours
 9. **[Fast path]** Thin stripes (< 2px) → direct SVG rect via `svg_override`
@@ -117,7 +122,7 @@ Applied before quantization for photographs:
 - ✅ Proper z-ordering: background rect, then colors by decreasing area
 - ✅ Edge snapping: boundary points snap to image edges
 - ✅ Path simplification removes redundant points while preserving shape
-- ✅ 519 test executions passing (221 lib + 239 bin + 18 MCP + 38 integration + 3 doctests); run with `cargo test --features mcp` to include the MCP binary tests
+- ✅ 535 test executions passing (228 lib + 247 bin + 18 MCP + 39 integration + 3 doctests); run with `cargo test --features mcp` to include the MCP binary tests
 
 ### Performance Targets
 - Simple graphics (50x50): <100ms conversion time
@@ -263,6 +268,8 @@ Recommended: img2svg -i lenna.png -o lenna.svg --preprocess -c 12
 - `convert_enhanced` / `convert_enhanced_to_svg_string` / `convert_enhanced_data`
 - `batch_convert_enhanced` / `batch_convert_to_pdf` / `is_supported_image`
 - `despeckle` / `min_region_area` on `EnhancedOptions`
+- `seed` on `EnhancedOptions` / `quantize_edge_aware_seeded` (deterministic k-means via `StdRng::seed_from_u64`)
+- `segmentation` on `EnhancedOptions` (`SegmentationMode::Kmeans` | `Watershed`) / `watershed::quantize_watershed`
 - `optimize_bezier_corners` / `optimize_bezier_curves`
 - `write_enhanced_output` / `write_enhanced_output_prec` / `EnhancedOutputFormat`
 - Coordinate precision (`coordinate_precision` on `EnhancedOptions`, `clamp_precision`, `DEFAULT_COORDINATE_PRECISION`, `*_prec` writer variants)

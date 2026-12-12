@@ -2,7 +2,7 @@
 
 **img2svg** is a fast, pure-Rust library, CLI tool, and MCP server that converts raster images (PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, and more) into clean, scalable SVG vector graphics. It uses cubic Bézier curves, edge-aware k-means quantization, Sobel edge detection, marching-squares contour tracing, and Potrace-style path optimization to produce compact, smooth vectors — ideal for logos, icons, illustrations, line art, and photos.
 
-[![Tests](https://img.shields.io/badge/tests-519%20passing-brightgreen)](https://github.com/yingkitw/img2svg)
+[![Tests](https://img.shields.io/badge/tests-535%20passing-brightgreen)](https://github.com/yingkitw/img2svg)
 [![crates.io](https://img.shields.io/crates/v/img2svg.svg)](https://crates.io/crates/img2svg)
 [![docs.rs](https://img.shields.io/docsrs/img2svg)](https://docs.rs/img2svg)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -129,7 +129,7 @@ Converting raster images to vector format is essential for:
 | **Default pipeline** | Cubic Bézier with edge-aware quantization |
 | **CLI binary** | `img2svg` |
 | **MCP binary** | `img2svg-mcp` |
-| **Test count** | 519 passing (`cargo test --features mcp` for the MCP binary tests) |
+| **Test count** | 535 passing (`cargo test --features mcp` for the MCP binary tests) |
 | **Performance** | ~60–70 ms for a 512×512 image (release build) |
 | **Default max dimension** | 4096 px (auto-resizes larger images) |
 
@@ -394,12 +394,14 @@ img2svg -i huge_photo.jpg -o output.svg --max-size 2048
 | `--advanced` | `-a` | false | Layered SVG output; **`--original` only** |
 | `--preset` | | — | Tuned bundle: `logo`, `photo`, or `icon` (explicit `-c`/`-s`/`-t`/`-p` override preset) |
 | `--superpixel` | | false | SLIC superpixel segmentation instead of k-means quantization |
+| `--segmentation` | | `kmeans` | Region segmentation: `kmeans` (global clustering) or `watershed` (edge-aware regions — fewer, cleaner paths on detailed images) |
+| `--watershed` | | false | Shorthand for `--segmentation watershed` |
 | `--centerline` | | false | Stroke/centerline tracing for line art (stroke-only SVG paths) |
 | `--optimize-corners` | | false | Potrace-style Bézier corner optimization pass |
 | `--optimize-curves` | | false | Potrace `-O` style merge of consecutive nearly-linear segments |
 | `--optimize-tolerance` | | 1.5 | Merge tolerance in pixels for `--optimize-curves` (higher merges more aggressively) |
 | `--logo-mode` | | false | Separate fill regions and outline strokes (auto with `--preset logo`) |
-| `--min-region-area` | | 20 | Despeckle: merge connected regions smaller than N pixels (Potrace turdsize) |
+| `--min-region-area` | | 4 | Despeckle: merge connected regions smaller than N pixels (Potrace turdsize) |
 | `--no-despeckle` | | false | Disable despeckle pass |
 | `--tune` | | false | Generate HTML parameter comparison grid instead of converting |
 | `--progress` | | false | Show a stage-based progress bar on stderr during vectorization |
@@ -413,6 +415,7 @@ img2svg -i huge_photo.jpg -o output.svg --max-size 2048
 | `--group-by-color` | | false | Wrap each color group in `<g data-img2svg-color="#hex">` for Inkscape-style hierarchical layers |
 | `--no-subpixel-contours` | | false | Disable interpolated (sub-pixel) marching squares; sub-pixel contours are on by default for smoother diagonal/curved boundaries |
 | `--recolor-mode` | | `mean` | How to derive each region's display color from the original pixels: `mean` (default), `median`, or `mode`. Median/mode avoid muddy averaged colors in flat-color graphics |
+| `--seed` | | random | RNG seed for k-means++ quantization (enhanced pipeline). Same seed + same input → deterministic, byte-identical SVG; omit for a random seed each run |
 
 **Presets** (explicit flags override preset defaults):
 
@@ -491,7 +494,7 @@ The `image_filters` module is re-exported at the crate root for preprocessing an
 
 The MCP (Model Context Protocol) server is built into the same codebase and allows AI assistants (like Claude Desktop) to convert images to SVG directly.
 
-**Note:** The MCP tool uses the **enhanced Bézier pipeline by default** (same as the CLI without `--original`). Pass `"legacy": true` for the median-cut / RDP line-segment pipeline. Optional parameters mirror CLI flags: `preset`, `centerline`, `logo_mode`, `superpixel`, `optimize_corners`, `optimize_curves`, and `output_format`
+**Note:** The MCP tool uses the **enhanced Bézier pipeline by default** (same as the CLI without `--original`). Pass `"legacy": true` for the median-cut / RDP line-segment pipeline. Optional parameters mirror CLI flags: `preset`, `centerline`, `logo_mode`, `superpixel`, `segmentation`, `optimize_corners`, `optimize_curves`, and `output_format`
 
 #### Installation
 
@@ -547,13 +550,15 @@ The MCP server provides two tools:
   - `legacy` (optional): Use legacy line-segment pipeline (default: **false**)
   - `preset` (optional): `logo`, `photo`, or `icon`
   - `centerline`, `logo_mode`, `superpixel`, `optimize_corners`, `optimize_curves` (optional booleans)
-  - `min_region_area` (optional, default 20), `coordinate_precision` (optional, 1–6, default 2)
+  - `segmentation` (optional, `kmeans` | `watershed`, default `kmeans`): edge-aware watershed regions give fewer, cleaner paths on detailed images
+  - `min_region_area` (optional, default 4), `coordinate_precision` (optional, 1–6, default 2)
   - `optimize_tolerance` (optional, default 1.5): merge tolerance for `optimize_curves`
   - `curve_tolerance` (optional, default 2.0): Bézier fitting strictness — higher yields fewer, gentler segments
   - `gradients` (optional, default false): native SVG gradient fills for smooth regions
   - `subpixel_contours` (optional, default true): interpolated marching squares for smoother contours
   - `recolor_method` (optional, default `mean`): `mean`, `median`, or `mode` for region display colors
   - `group_by_color` (optional, default false): wrap each fill-color group in `<g data-img2svg-color="#hex">` for Inkscape-style layers
+  - `seed` (optional, integer ≥ 0): RNG seed for k-means quantization — same seed + input gives deterministic output
   - `output_format` (optional): `svg`, `eps`, `pdf`, or `ai`
   - `smooth_level`, `threshold` (optional): Legacy pipeline only
   - `max_size`, `progress_token` (optional)

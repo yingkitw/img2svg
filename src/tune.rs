@@ -1,7 +1,7 @@
 //! Interactive parameter tuning: generate HTML comparison grid.
 
-use crate::enhanced_vectorizer::{vectorize_enhanced, EnhancedOptions};
-use crate::image_processor::{load_image, Result};
+use crate::enhanced_vectorizer::{EnhancedOptions, vectorize_enhanced};
+use crate::image_processor::{Result, load_image};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -55,7 +55,13 @@ pub fn generate_tune_html(input: &Path, output: &Path) -> Result<()> {
             ..Default::default()
         };
         let data = vectorize_enhanced(&image, &opts)?;
-        let svg_name = format!("{}_tune_c{}_s{}_{}.svg", stem, colors, smooth, if preprocess { "p" } else { "n" });
+        let svg_name = format!(
+            "{}_tune_c{}_s{}_{}.svg",
+            stem,
+            colors,
+            smooth,
+            if preprocess { "p" } else { "n" }
+        );
         let svg_path = out_dir.join(&svg_name);
         crate::enhanced_vectorizer::write_enhanced_svg(&data, &svg_path)?;
 

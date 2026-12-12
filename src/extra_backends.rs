@@ -76,7 +76,12 @@ fn path_to_points(path: &crate::enhanced_vectorizer::EnhancedPath) -> Vec<Point>
             points.append(&mut flat);
         } else {
             // Avoid duplicating the start point shared with the previous curve's end.
-            points.append(&mut flat.split_first().map(|(_, rest)| rest.to_vec()).unwrap_or_default());
+            points.append(
+                &mut flat
+                    .split_first()
+                    .map(|(_, rest)| rest.to_vec())
+                    .unwrap_or_default(),
+            );
         }
     }
     // Close the loop if the path is not stroke-only.
@@ -107,7 +112,10 @@ pub fn write_enhanced_geojson(data: &EnhancedVectorData, output_path: &Path) -> 
             writeln!(file, ",")?;
         }
         first = false;
-        let color = format!("#{:02x}{:02x}{:02x}", path.color.0, path.color.1, path.color.2);
+        let color = format!(
+            "#{:02x}{:02x}{:02x}",
+            path.color.0, path.color.1, path.color.2
+        );
         writeln!(file, "    {{")?;
         writeln!(file, "      \"type\": \"Feature\",")?;
         writeln!(
@@ -135,7 +143,11 @@ pub fn write_enhanced_geojson(data: &EnhancedVectorData, output_path: &Path) -> 
 pub fn write_enhanced_gimppath(data: &EnhancedVectorData, output_path: &Path) -> Result<()> {
     let mut file = File::create(output_path)?;
     writeln!(file, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
-    writeln!(file, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\">", data.width, data.height)?;
+    writeln!(
+        file,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\">",
+        data.width, data.height
+    )?;
     for (idx, path) in data.paths.iter().enumerate() {
         let mut d = String::new();
         let mut first = true;
@@ -158,7 +170,10 @@ pub fn write_enhanced_gimppath(data: &EnhancedVectorData, output_path: &Path) ->
                 ));
             }
         }
-        let color = format!("#{:02x}{:02x}{:02x}", path.color.0, path.color.1, path.color.2);
+        let color = format!(
+            "#{:02x}{:02x}{:02x}",
+            path.color.0, path.color.1, path.color.2
+        );
         writeln!(
             file,
             "  <path id=\"path-{}\" d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",

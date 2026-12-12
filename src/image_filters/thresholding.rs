@@ -229,8 +229,7 @@ impl SmartThreshold {
                 continue;
             }
             let diff = i as f64 - mean_total;
-            total_variance +=
-                (histogram[i] as f64 / total as f64) * diff * diff;
+            total_variance += (histogram[i] as f64 / total as f64) * diff * diff;
         }
 
         let separability = if total_variance > 1e-6 {

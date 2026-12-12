@@ -1,29 +1,34 @@
+mod bezier_fitter;
+mod centerline_tracer;
 mod cli;
-mod image_processor;
-mod svg_generator;
-mod vectorizer;
-mod preprocessor;
+mod despeckle;
 mod edge_detector;
 mod enhanced_quantizer;
-mod region_extractor;
-mod path_simplifier;
-mod bezier_fitter;
-mod despeckle;
-mod image_filters;
 mod enhanced_vectorizer;
-mod centerline_tracer;
-mod logo_pipeline;
 mod eps_generator;
 mod extra_backends;
 mod gradient_detector;
+mod image_filters;
+mod image_processor;
+mod logo_pipeline;
+mod path_simplifier;
+mod preprocessor;
+mod region_extractor;
+mod svg_generator;
 mod tune;
+mod vectorizer;
+mod watershed;
 
 use anyhow::Result;
-use cli::{enhanced_preprocess, parse_args, is_supported_image, Cli, OutputFormat};
-use eps_generator::{write_enhanced_ai, write_enhanced_eps, write_enhanced_pdf, write_vectorized_eps};
+use cli::{Cli, OutputFormat, enhanced_preprocess, is_supported_image, parse_args};
+use enhanced_vectorizer::{
+    EnhancedOptions, EnhancedVectorData, vectorize_enhanced, write_enhanced_svg_prec,
+};
+use eps_generator::{
+    write_enhanced_ai, write_enhanced_eps, write_enhanced_pdf, write_vectorized_eps,
+};
 use extra_backends::{write_enhanced_dxf, write_enhanced_geojson, write_enhanced_gimppath};
-use preprocessor::{preprocess, PreprocessOptions};
-use enhanced_vectorizer::{vectorize_enhanced, write_enhanced_svg_prec, EnhancedOptions, EnhancedVectorData};
+use preprocessor::{PreprocessOptions, preprocess};
 use std::path::{Path, PathBuf};
 
 fn is_gif(path: &Path) -> bool {
@@ -34,16 +39,30 @@ fn is_gif(path: &Path) -> bool {
 }
 
 fn enhanced_options(cli: &Cli) -> EnhancedOptions {
-    let coordinate_precision = cli.precision_preset.as_deref().and_then(|p| match p {
-        "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(6),
-        _ => None,
-    }).unwrap_or(cli.precision);
+    let coordinate_precision = cli
+        .precision_preset
+        .as_deref()
+        .and_then(|p| match p {
+            "low" => Some(1),
+            "medium" => Some(2),
+            "high" => Some(6),
+            _ => None,
+        })
+        .unwrap_or(cli.precision);
     EnhancedOptions {
         num_colors: cli.colors,
         preprocess: enhanced_preprocess(cli),
         use_superpixel: cli.superpixel,
+        segmentation: if cli.watershed {
+            enhanced_vectorizer::SegmentationMode::Watershed
+        } else {
+            match cli.segmentation {
+                cli::SegmentationArg::Kmeans => enhanced_vectorizer::SegmentationMode::Kmeans,
+                cli::SegmentationArg::Watershed => {
+                    enhanced_vectorizer::SegmentationMode::Watershed
+                }
+            }
+        },
         centerline: cli.centerline,
         optimize_corners: cli.optimize_corners,
         optimize_curves: cli.optimize_curves,
@@ -66,6 +85,7 @@ fn enhanced_options(cli: &Cli) -> EnhancedOptions {
             "mode" => enhanced_vectorizer::RecolorMethod::Mode,
             _ => enhanced_vectorizer::RecolorMethod::Mean,
         },
+        seed: cli.seed,
         ..Default::default()
     }
 }
@@ -123,21 +143,24 @@ fn write_original_output(
         OutputFormat::Svg if advanced => svg_generator::generate_svg_advanced(vectorized, path),
         OutputFormat::Svg => svg_generator::generate_svg(vectorized, path),
         OutputFormat::Eps => write_vectorized_eps(vectorized, path),
-        OutputFormat::Pdf | OutputFormat::Ai | OutputFormat::Dxf | OutputFormat::GeoJson | OutputFormat::Gimppath => {
+        OutputFormat::Pdf
+        | OutputFormat::Ai
+        | OutputFormat::Dxf
+        | OutputFormat::GeoJson
+        | OutputFormat::Gimppath => {
             let tmp = path.with_extension("svg");
             svg_generator::generate_svg(vectorized, &tmp)?;
-            eprintln!("  Note: PDF/AI/DXF/GeoJSON/Gimppath from original pipeline writes SVG to {}", tmp.display());
+            eprintln!(
+                "  Note: PDF/AI/DXF/GeoJSON/Gimppath from original pipeline writes SVG to {}",
+                tmp.display()
+            );
             Ok(())
         }
     }
 }
 
 /// Process an animated GIF file, outputting numbered SVG frames.
-fn process_animated_gif(
-    input_path: &Path,
-    output_prefix: &Path,
-    cli: &Cli,
-) -> Result<()> {
+fn process_animated_gif(input_path: &Path, output_prefix: &Path, cli: &Cli) -> Result<()> {
     eprintln!("  Loading animated GIF...");
     let frames = image_processor::load_animated_gif(input_path)?;
     let total = frames.len();
@@ -150,7 +173,8 @@ fn process_animated_gif(
     let parent = output_prefix.parent().unwrap_or(Path::new("."));
 
     for (i, frame) in frames.iter().enumerate() {
-        let mut image_data = image_processor::resize_if_needed(frame.image_data.clone(), cli.max_size);
+        let mut image_data =
+            image_processor::resize_if_needed(frame.image_data.clone(), cli.max_size);
 
         if cli.preprocess {
             eprintln!("  Frame {}/{}: applying preprocessing...", i + 1, total);
@@ -192,11 +216,7 @@ fn process_animated_gif(
 }
 
 /// Process a single image file.
-fn process_file(
-    input_path: &Path,
-    output_path: &Path,
-    cli: &Cli,
-) -> Result<()> {
+fn process_file(input_path: &Path, output_path: &Path, cli: &Cli) -> Result<()> {
     let started = std::time::Instant::now();
     eprintln!("  Loading image...");
     let mut image_data = image_processor::load_image(input_path)?;
@@ -212,13 +232,18 @@ fn process_file(
     }
 
     // Provide hints for photographs
-    let unique_colors = image_data.pixels.iter()
+    let unique_colors = image_data
+        .pixels
+        .iter()
         .map(|p| (p.r, p.g, p.b))
         .collect::<std::collections::HashSet<_>>()
         .len();
 
     if unique_colors > 10000 && !cli.preprocess {
-        eprintln!("  Note: photo detected ({} colors). Try --preprocess for better results.", unique_colors);
+        eprintln!(
+            "  Note: photo detected ({} colors). Try --preprocess for better results.",
+            unique_colors
+        );
     }
 
     if cli.original {
@@ -233,9 +258,19 @@ fn process_file(
 
         eprintln!("  Generating SVG...");
         if cli.advanced {
-            write_original_output(&vectorized_data, output_path, output_format(cli, output_path), true)?;
+            write_original_output(
+                &vectorized_data,
+                output_path,
+                output_format(cli, output_path),
+                true,
+            )?;
         } else {
-            write_original_output(&vectorized_data, output_path, output_format(cli, output_path), false)?;
+            write_original_output(
+                &vectorized_data,
+                output_path,
+                output_format(cli, output_path),
+                false,
+            )?;
         }
 
         if cli.stats {
@@ -408,8 +443,7 @@ fn main() -> Result<()> {
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("pdf"))
                 .unwrap_or(false);
-            let effective_format_is_pdf =
-                cli.format == OutputFormat::Pdf || out_ext_is_pdf;
+            let effective_format_is_pdf = cli.format == OutputFormat::Pdf || out_ext_is_pdf;
             if effective_format_is_pdf && out_ext_is_pdf && !out.is_dir() {
                 return combine_directory_to_pdf(&cli.input, out, &cli);
             }
@@ -429,7 +463,11 @@ fn main() -> Result<()> {
             .collect();
 
         let total = entries.len();
-        eprintln!("Batch converting {} images from {}...", total, cli.input.display());
+        eprintln!(
+            "Batch converting {} images from {}...",
+            total,
+            cli.input.display()
+        );
 
         for entry in &entries {
             let path = entry.path();
@@ -437,7 +475,13 @@ fn main() -> Result<()> {
             let mut out_path = output_dir.join(stem.as_ref());
             out_path.set_extension(output_extension(cli.format));
 
-            eprintln!("[{}/{}] {} -> {}", count + errors + 1, total, path.display(), out_path.display());
+            eprintln!(
+                "[{}/{}] {} -> {}",
+                count + errors + 1,
+                total,
+                path.display(),
+                out_path.display()
+            );
             let result = if is_gif(&path) {
                 process_animated_gif(&path, &out_path, &cli)
             } else {
@@ -455,9 +499,16 @@ fn main() -> Result<()> {
         println!("Batch complete: {} converted, {} errors.", count, errors);
     } else {
         // Single file mode
-        let output_path = cli.output.clone().unwrap_or_else(|| default_output_path(&cli.input, cli.format));
+        let output_path = cli
+            .output
+            .clone()
+            .unwrap_or_else(|| default_output_path(&cli.input, cli.format));
 
-        println!("Converting {} to {}...", cli.input.display(), output_path.display());
+        println!(
+            "Converting {} to {}...",
+            cli.input.display(),
+            output_path.display()
+        );
 
         if is_gif(&cli.input) {
             process_animated_gif(&cli.input, &output_path, &cli)?;

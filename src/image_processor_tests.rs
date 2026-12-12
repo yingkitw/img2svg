@@ -330,3 +330,36 @@ use rgb::RGBA8;
         assert_eq!(detect_color_space(Path::new("image.gif")), ColorSpace::Rgb);
     }
 
+    /// Minimal JPEG byte stream with an APP14 "Adobe" marker carrying the
+    /// given transform flag (0=unknown, 1=YCbCr, 2=YCCK/CMYK).
+    fn jpeg_with_adobe_transform(transform: u8) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8]; // SOI
+        bytes.extend_from_slice(&[0xFF, 0xEE, 0x00, 0x0E]); // APP14, len=14
+        // Real APP14 payload: "Adobe" (5 bytes) + version(2) + flags0(2) +
+        // flags1(2) + transform(1). Version 100 = 0x0064, so the byte after
+        // "Adobe" is 0x00 — which is why detection matches b"Adobe\0".
+        bytes.extend_from_slice(b"Adobe");
+        bytes.extend_from_slice(&[0x00, 0x64]); // version 100
+        bytes.extend_from_slice(&[0x00, 0x00]); // flags0
+        bytes.extend_from_slice(&[0x00, 0x00]); // flags1
+        bytes.push(transform);
+        bytes.extend_from_slice(&[0xFF, 0xD9, 0, 0, 0, 0]); // EOI + padding
+        bytes
+    }
+
+    #[test]
+    fn test_detect_color_space_adobe_transform() {
+        use std::path::PathBuf;
+        let dir = std::env::temp_dir();
+        for (transform, expected) in [
+            (0u8, ColorSpace::Rgb),
+            (1u8, ColorSpace::Rgb),   // YCbCr — NOT CMYK
+            (2u8, ColorSpace::Cmyk),  // YCCK — CMYK
+        ] {
+            let path: PathBuf = dir.join(format!("img2svg_adobe_{}.jpg", transform));
+            std::fs::write(&path, jpeg_with_adobe_transform(transform)).unwrap();
+            assert_eq!(detect_color_space(&path), expected, "transform={}", transform);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+

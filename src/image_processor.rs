@@ -46,7 +46,11 @@ pub fn cmyk_to_rgb(c: u8, m: u8, y: u8, k: u8) -> (u8, u8, u8) {
 /// Create `ImageData` from raw CMYK pixels (each pixel = 4 bytes: C, M, Y, K).
 /// Applies standard CMYK -> RGB conversion.
 #[allow(dead_code)] // Tested in image_processor_tests; re-exported at crate root.
-pub fn image_data_from_cmyk(cmyk_pixels: &[(u8, u8, u8, u8)], width: u32, height: u32) -> ImageData {
+pub fn image_data_from_cmyk(
+    cmyk_pixels: &[(u8, u8, u8, u8)],
+    width: u32,
+    height: u32,
+) -> ImageData {
     let pixels: Vec<RGBA8> = cmyk_pixels
         .iter()
         .map(|&(c, m, y, k)| {
@@ -84,13 +88,11 @@ pub fn detect_color_space(path: &std::path::Path) -> ColorSpace {
         if bytes[i] == 0xFF && bytes[i + 1] == 0xEE {
             // APP14 marker found
             let seg_len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
-            if i + seg_len + 2 <= bytes.len()
-                && &bytes[i + 4..i + 10] == b"Adobe\0"
-            {
-                // Transform byte at offset 11 within the APP14 segment
+            if i + seg_len + 2 <= bytes.len() && &bytes[i + 4..i + 10] == b"Adobe\0" {
+                // Adobe APP14 transform flag: 0 = unknown, 1 = YCbCr,
+                // 2 = YCCK (CMYK). Only YCCK indicates a CMYK JPEG.
                 let transform = bytes.get(i + 4 + 11).copied().unwrap_or(0);
-                // transform == 0: YCbCr, 1: YCCK (CMYK), 2: unknown
-                if transform == 1 || transform == 2 {
+                if transform == 2 {
                     return ColorSpace::Cmyk;
                 }
             }
@@ -130,8 +132,8 @@ pub struct GifFrame {
 /// Returns each frame as `ImageData` along with its display delay in milliseconds.
 /// For static GIFs, returns a single frame with delay=0.
 pub fn load_animated_gif(path: &std::path::Path) -> Result<Vec<GifFrame>> {
-    use image::codecs::gif::GifDecoder;
     use image::AnimationDecoder;
+    use image::codecs::gif::GifDecoder;
     use std::fs::File;
     use std::io::BufReader;
 

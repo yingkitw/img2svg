@@ -6,7 +6,8 @@
 
 use crate::edge_detector::EdgeMap;
 use crate::image_processor::ImageData;
-use rand::RngExt;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 use rgb::RGBA8;
 
 /// Perceptual color distance squared (weighted RGB, approximates human vision).
@@ -25,8 +26,7 @@ pub fn perceptual_dist_sq(a: &RGBA8, b: &RGBA8) -> i32 {
 
 /// K-means++ initialization: choose centroids with probability proportional
 /// to squared distance from nearest existing centroid.
-fn kmeans_plusplus_init(samples: &[RGBA8], k: usize) -> Vec<RGBA8> {
-    let mut rng = rand::rng();
+fn kmeans_plusplus_init<R: RngExt>(samples: &[RGBA8], k: usize, rng: &mut R) -> Vec<RGBA8> {
     let n = samples.len();
     if n == 0 || k == 0 {
         return Vec::new();
@@ -119,15 +119,20 @@ fn kmeans_refine(mut palette: Vec<RGBA8>, samples: &[RGBA8], iterations: usize) 
             let mut taken = vec![false; samples.len()];
             for &j in &empty {
                 // Pick the next worst-fit sample that is not already a centroid.
-                let pick = order.iter().copied().find(|&i| {
-                    !taken[i] && !palette.contains(&samples[i])
-                });
+                let pick = order
+                    .iter()
+                    .copied()
+                    .find(|&i| !taken[i] && !palette.contains(&samples[i]));
                 if let Some(i) = pick {
                     taken[i] = true;
                     palette[j] = samples[i];
                     counts[j] = 1; // mark non-empty so the changed check sees it
-                    sums[j] = [samples[i].r as u64, samples[i].g as u64,
-                               samples[i].b as u64, samples[i].a as u64];
+                    sums[j] = [
+                        samples[i].r as u64,
+                        samples[i].g as u64,
+                        samples[i].b as u64,
+                        samples[i].a as u64,
+                    ];
                 }
             }
             // Recompute assignments for the reseeded centroids by restarting
@@ -148,7 +153,7 @@ fn kmeans_refine(mut palette: Vec<RGBA8>, samples: &[RGBA8], iterations: usize) 
                 (sums[j][2] / n) as u8,
                 (sums[j][3] / n) as u8,
             );
-            if c.r != new_c.r || c.g != new_c.g || c.b != new_c.b {
+            if c.r != new_c.r || c.g != new_c.g || c.b != new_c.b || c.a != new_c.a {
                 changed = true;
                 *c = new_c;
             }
@@ -183,6 +188,14 @@ pub fn quantize_enhanced(
     image_data: &ImageData,
     num_colors: usize,
 ) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
+    quantize_enhanced_with_rng(image_data, num_colors, &mut rand::rng())
+}
+
+fn quantize_enhanced_with_rng<R: RngExt>(
+    image_data: &ImageData,
+    num_colors: usize,
+    rng: &mut R,
+) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
     let n_pixels = image_data.pixels.len();
 
     // Downsample for palette building: cap at 100K samples
@@ -197,7 +210,7 @@ pub fn quantize_enhanced(
     // K-means++ init → k-means refinement (12 iterations; empty clusters are
     // reseeded to the worst-fit sample, so more iterations improve coverage
     // without wasting palette slots).
-    let initial_palette = kmeans_plusplus_init(&samples, num_colors);
+    let initial_palette = kmeans_plusplus_init(&samples, num_colors, rng);
     let palette = kmeans_refine(initial_palette, &samples, 12);
 
     // Map each pixel to nearest palette color
@@ -228,8 +241,36 @@ pub fn quantize_edge_aware(
     edge_threshold: u8,
     num_passes: usize,
 ) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
-    let (_, mut indices, palette) = quantize_enhanced(image_data, num_colors);
+    let (_, indices, palette) = quantize_enhanced(image_data, num_colors);
+    edge_aware_smooth(image_data, indices, palette, edges, edge_threshold, num_passes)
+}
 
+/// Deterministic variant of [`quantize_edge_aware`]: seeds the k-means++ RNG
+/// so repeated calls on the same image produce identical results.
+pub fn quantize_edge_aware_seeded(
+    image_data: &ImageData,
+    num_colors: usize,
+    edges: &EdgeMap,
+    edge_threshold: u8,
+    num_passes: usize,
+    seed: u64,
+) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
+    let (_, indices, palette) = quantize_enhanced_with_rng(
+        image_data,
+        num_colors,
+        &mut StdRng::seed_from_u64(seed),
+    );
+    edge_aware_smooth(image_data, indices, palette, edges, edge_threshold, num_passes)
+}
+
+fn edge_aware_smooth(
+    image_data: &ImageData,
+    mut indices: Vec<usize>,
+    palette: Vec<RGBA8>,
+    edges: &EdgeMap,
+    edge_threshold: u8,
+    num_passes: usize,
+) -> (ImageData, Vec<usize>, Vec<RGBA8>) {
     let w = image_data.width as usize;
     let h = image_data.height as usize;
     let k = palette.len();
@@ -382,13 +423,13 @@ mod tests {
         let samples: Vec<RGBA8> = (0..100)
             .map(|i| RGBA8::new(i as u8 * 2, 0, 0, 255))
             .collect();
-        let centroids = kmeans_plusplus_init(&samples, 8);
+        let centroids = kmeans_plusplus_init(&samples, 8, &mut rand::rng());
         assert_eq!(centroids.len(), 8);
     }
 
     #[test]
     fn test_kmeans_plusplus_init_empty() {
-        let centroids = kmeans_plusplus_init(&[], 5);
+        let centroids = kmeans_plusplus_init(&[], 5, &mut rand::rng());
         assert!(centroids.is_empty());
     }
 
@@ -449,10 +490,12 @@ mod tests {
         };
         let (_quantized, _indices, palette) = quantize_enhanced(&img, 4);
         // The accent (near-white) must be represented in the palette.
-        let has_light = palette
-            .iter()
-            .any(|c| c.r > 200 && c.g > 200 && c.b > 200);
-        assert!(has_light, "accent color should survive quantization: {:?}", palette);
+        let has_light = palette.iter().any(|c| c.r > 200 && c.g > 200 && c.b > 200);
+        assert!(
+            has_light,
+            "accent color should survive quantization: {:?}",
+            palette
+        );
     }
 
     #[test]
@@ -516,5 +559,59 @@ mod tests {
         assert_eq!(quantized.pixels.len(), 100);
         assert_eq!(indices.len(), 100);
         assert!(palette.len() <= 4);
+    }
+
+    #[test]
+    fn test_seeded_edge_aware_is_deterministic() {
+        // Photo-like multi-color image so k-means++ randomness is exercised.
+        let mut pixels = Vec::new();
+        for y in 0..30u32 {
+            for x in 0..30u32 {
+                pixels.push(RGBA8::new(
+                    (x * 8 + y) as u8,
+                    (y * 5 + x / 2) as u8,
+                    ((x + y) * 3) as u8,
+                    255,
+                ));
+            }
+        }
+        let img = ImageData {
+            width: 30,
+            height: 30,
+            pixels,
+        };
+        let edges = crate::edge_detector::detect_edges_sobel(&img);
+        let (_, indices_a, palette_a) = quantize_edge_aware_seeded(&img, 8, &edges, 25, 2, 42);
+        let (_, indices_b, palette_b) = quantize_edge_aware_seeded(&img, 8, &edges, 25, 2, 42);
+        assert_eq!(palette_a, palette_b);
+        assert_eq!(indices_a, indices_b);
+        // Different seeds should (overwhelmingly likely) pick different
+        // centroids — but we only assert validity, not inequality.
+        let (_, indices_c, palette_c) = quantize_edge_aware_seeded(&img, 8, &edges, 25, 2, 7);
+        assert_eq!(indices_c.len(), 900);
+        assert!(palette_c.len() <= 8);
+        for &idx in &indices_c {
+            assert!(idx < palette_c.len());
+        }
+    }
+
+    #[test]
+    fn test_kmeans_refine_averages_alpha_into_palette() {
+        // Uniform RGB with bimodal alpha: the palette centroid's alpha must
+        // converge to the mean. Regression: the convergence check ignored
+        // alpha, so a centroid seeded with alpha=0 kept alpha=0 forever.
+        let mut pixels = Vec::new();
+        for i in 0..100u32 {
+            pixels.push(RGBA8::new(100, 100, 100, if i % 2 == 0 { 0 } else { 255 }));
+        }
+        let img = ImageData {
+            width: 10,
+            height: 10,
+            pixels,
+        };
+        let (_q, _idx, palette) = quantize_enhanced(&img, 1);
+        assert_eq!(palette.len(), 1);
+        // Mean of {0,255} = 127.5 → integer division gives 127.
+        assert_eq!(palette[0].a, 127, "palette alpha should be the mean");
     }
 }

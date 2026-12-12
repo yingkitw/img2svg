@@ -42,7 +42,7 @@ pub fn detect_background_color(image_data: &ImageData) -> (u8, u8, u8, u8) {
             count_a.cmp(count_b).then_with(|| {
                 let lum_a = ca.0 as u32 * 299 + ca.1 as u32 * 587 + ca.2 as u32 * 114;
                 let lum_b = cb.0 as u32 * 299 + cb.1 as u32 * 587 + cb.2 as u32 * 114;
-                lum_a.cmp(&lum_b)
+                lum_a.cmp(&lum_b).then_with(|| ca.cmp(cb))
             })
         })
         .map(|(_, color)| *color)

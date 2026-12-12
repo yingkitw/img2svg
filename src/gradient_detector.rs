@@ -231,9 +231,21 @@ fn color_variance(colors: &[RGBA8]) -> f64 {
     let mean_r = colors.iter().map(|c| c.r as f64).sum::<f64>() / colors.len() as f64;
     let mean_g = colors.iter().map(|c| c.g as f64).sum::<f64>() / colors.len() as f64;
     let mean_b = colors.iter().map(|c| c.b as f64).sum::<f64>() / colors.len() as f64;
-    let var_r = colors.iter().map(|c| (c.r as f64 - mean_r).powi(2)).sum::<f64>() / colors.len() as f64;
-    let var_g = colors.iter().map(|c| (c.g as f64 - mean_g).powi(2)).sum::<f64>() / colors.len() as f64;
-    let var_b = colors.iter().map(|c| (c.b as f64 - mean_b).powi(2)).sum::<f64>() / colors.len() as f64;
+    let var_r = colors
+        .iter()
+        .map(|c| (c.r as f64 - mean_r).powi(2))
+        .sum::<f64>()
+        / colors.len() as f64;
+    let var_g = colors
+        .iter()
+        .map(|c| (c.g as f64 - mean_g).powi(2))
+        .sum::<f64>()
+        / colors.len() as f64;
+    let var_b = colors
+        .iter()
+        .map(|c| (c.b as f64 - mean_b).powi(2))
+        .sum::<f64>()
+        / colors.len() as f64;
     (var_r + var_g + var_b) / 3.0
 }
 
@@ -275,10 +287,10 @@ pub fn detect_linear_gradient(image_data: &ImageData, mask: &[bool]) -> Option<L
     // picks horizontal for a horizontal gradient in a tall thin strip, etc.
     let s = std::f64::consts::FRAC_1_SQRT_2;
     let candidates: [(f64, f64); 4] = [
-        (1.0, 0.0),                       // horizontal
-        (0.0, 1.0),                       // vertical
-        (s, s),                           // 45° diagonal
-        (s, -s),                          // 135° diagonal
+        (1.0, 0.0), // horizontal
+        (0.0, 1.0), // vertical
+        (s, s),     // 45° diagonal
+        (s, -s),    // 135° diagonal
     ];
 
     let mut best: Option<LinearGradient> = None;
@@ -312,7 +324,10 @@ fn fit_linear_in_direction(
         .collect();
 
     let t_min = projections.iter().copied().fold(f64::INFINITY, f64::min);
-    let t_max = projections.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let t_max = projections
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
     let t_range = t_max - t_min;
 
     if t_range < 1.0 {
@@ -514,7 +529,11 @@ mod tests {
                 pixels.push(RGBA8::new(r, g, b, 255));
             }
         }
-        ImageData { width, height, pixels }
+        ImageData {
+            width,
+            height,
+            pixels,
+        }
     }
 
     fn create_radial_gradient_image(width: u32, height: u32) -> ImageData {
@@ -524,15 +543,19 @@ mod tests {
         let mut pixels = Vec::new();
         for y in 0..height {
             for x in 0..width {
-                let dist =
-                    (((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt() / max_dist).min(1.0);
+                let dist = (((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt() / max_dist)
+                    .min(1.0);
                 let r = (dist * 255.0) as u8;
                 let g = ((1.0 - dist) * 255.0) as u8;
                 let b = 128u8;
                 pixels.push(RGBA8::new(r, g, b, 255));
             }
         }
-        ImageData { width, height, pixels }
+        ImageData {
+            width,
+            height,
+            pixels,
+        }
     }
 
     fn full_mask(width: u32, height: u32) -> Vec<bool> {
@@ -546,12 +569,19 @@ mod tests {
         let grad = detect_linear_gradient(&img, &mask);
         assert!(grad.is_some(), "Should detect a linear gradient");
         let g = grad.unwrap();
-        assert!(g.error < 50.0, "Error should be low for synthetic gradient: {}", g.error);
+        assert!(
+            g.error < 50.0,
+            "Error should be low for synthetic gradient: {}",
+            g.error
+        );
         // Principal direction eigenvector sign is arbitrary, so start/end may be swapped.
         // One end should be red-ish (high R) and the other green-ish (high G).
         let (end_a, end_b) = (g.start_color, g.end_color);
         let red_at_one_end = (end_a.0 > 200 && end_b.1 > 200) || (end_b.0 > 200 && end_a.1 > 200);
-        assert!(red_at_one_end, "One end should be red-ish and the other green-ish");
+        assert!(
+            red_at_one_end,
+            "One end should be red-ish and the other green-ish"
+        );
     }
 
     #[test]
@@ -561,7 +591,11 @@ mod tests {
         let grad = detect_radial_gradient(&img, &mask);
         assert!(grad.is_some(), "Should detect a radial gradient");
         let g = grad.unwrap();
-        assert!(g.error < 100.0, "Error should be reasonable for synthetic gradient: {}", g.error);
+        assert!(
+            g.error < 100.0,
+            "Error should be reasonable for synthetic gradient: {}",
+            g.error
+        );
         // Radial: center vs edge colors may be swapped depending on fit direction
         let center_dark = g.start_color.0 < 50 || g.end_color.0 < 50;
         assert!(center_dark, "Center should be dark at one end");
@@ -590,7 +624,10 @@ mod tests {
         };
         let mask = full_mask(10, 10);
         let grad = detect_gradient(&img, &mask, 50.0);
-        assert!(grad.is_none(), "Uniform color should not be detected as gradient");
+        assert!(
+            grad.is_none(),
+            "Uniform color should not be detected as gradient"
+        );
     }
 
     #[test]
@@ -618,14 +655,28 @@ mod tests {
                 pixels.push(RGBA8::new(r, g, 128, 255));
             }
         }
-        let img = ImageData { width: 20, height: 10, pixels };
+        let img = ImageData {
+            width: 20,
+            height: 10,
+            pixels,
+        };
         let mask = full_mask(20, 10);
         let grad = detect_linear_gradient(&img, &mask);
         assert!(grad.is_some(), "Should detect vertical gradient");
         let g = grad.unwrap();
         // Direction should be vertical: x1 ≈ x2, y1 ≠ y2
-        assert!((g.x1 - g.x2).abs() < 1.0, "Vertical gradient should have x1≈x2, got x1={} x2={}", g.x1, g.x2);
-        assert!((g.y1 - g.y2).abs() > 5.0, "Vertical gradient should have y1≠y2, got y1={} y2={}", g.y1, g.y2);
+        assert!(
+            (g.x1 - g.x2).abs() < 1.0,
+            "Vertical gradient should have x1≈x2, got x1={} x2={}",
+            g.x1,
+            g.x2
+        );
+        assert!(
+            (g.y1 - g.y2).abs() > 5.0,
+            "Vertical gradient should have y1≠y2, got y1={} y2={}",
+            g.y1,
+            g.y2
+        );
     }
 
     #[test]
@@ -642,27 +693,45 @@ mod tests {
                 pixels.push(RGBA8::new(r, g, 128, 255));
             }
         }
-        let img = ImageData { width: 4, height: 40, pixels };
+        let img = ImageData {
+            width: 4,
+            height: 40,
+            pixels,
+        };
         let mask = full_mask(4, 40);
         let grad = detect_linear_gradient(&img, &mask);
         assert!(grad.is_some(), "Should detect gradient in thin strip");
         let g = grad.unwrap();
         // Direction should be horizontal (x1 ≠ x2), NOT vertical.
-        assert!((g.x1 - g.x2).abs() > 1.0, "Thin strip gradient should be horizontal (x1≠x2), got x1={} x2={}", g.x1, g.x2);
+        assert!(
+            (g.x1 - g.x2).abs() > 1.0,
+            "Thin strip gradient should be horizontal (x1≠x2), got x1={} x2={}",
+            g.x1,
+            g.x2
+        );
     }
 
     #[test]
     fn test_detect_gradient_rejects_degenerate() {
         // Near-uniform color with tiny variation — should not produce a
         // degenerate gradient (start ≈ end color).
-        let pixels: Vec<RGBA8> = (0..200).map(|i| {
-            let v = 128 + (i % 3) as u8;
-            RGBA8::new(v, v, v, 255)
-        }).collect();
-        let img = ImageData { width: 20, height: 10, pixels };
+        let pixels: Vec<RGBA8> = (0..200)
+            .map(|i| {
+                let v = 128 + (i % 3) as u8;
+                RGBA8::new(v, v, v, 255)
+            })
+            .collect();
+        let img = ImageData {
+            width: 20,
+            height: 10,
+            pixels,
+        };
         let mask = full_mask(20, 10);
         let grad = detect_gradient(&img, &mask, 50.0);
-        assert!(grad.is_none(), "Near-uniform region should not produce a gradient");
+        assert!(
+            grad.is_none(),
+            "Near-uniform region should not produce a gradient"
+        );
     }
 
     #[test]
@@ -730,15 +799,26 @@ mod tests {
                 }
             }
         }
-        let img = ImageData { width: 20, height: 20, pixels };
+        let img = ImageData {
+            width: 20,
+            height: 20,
+            pixels,
+        };
         let grad = detect_gradient(&img, &mask, 100.0);
-        assert!(grad.is_some(), "Should detect a gradient in the largest component");
+        assert!(
+            grad.is_some(),
+            "Should detect a gradient in the largest component"
+        );
         // The largest component is one half; the gradient should be axis-aligned.
         if let Some(DetectedGradient::Linear(g)) = &grad {
             let dx = (g.x2 - g.x1).abs();
             let dy = (g.y2 - g.y1).abs();
             let is_axis_aligned = (dx > 5.0 && dy < 1.0) || (dy > 5.0 && dx < 1.0);
-            assert!(is_axis_aligned, "Gradient should be axis-aligned, got dx={} dy={}", dx, dy);
+            assert!(
+                is_axis_aligned,
+                "Gradient should be axis-aligned, got dx={} dy={}",
+                dx, dy
+            );
         }
     }
 }

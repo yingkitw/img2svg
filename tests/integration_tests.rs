@@ -1,13 +1,13 @@
 // Integration tests for img2svg
-use img2svg::{
-    batch_convert_enhanced, batch_convert_to_pdf, convert, convert_enhanced,
-    convert_enhanced_to_svg_string, convert_to_svg_string, generate_enhanced_svg,
-    vectorize_enhanced, write_enhanced_eps, write_enhanced_pdf, write_enhanced_svg,
-    write_multi_page_pdf, ConversionOptions, EnhancedOptions, EnhancedOutputFormat,
-};
 use img2svg::image_processor::{load_image, quantize_colors};
 use img2svg::svg_generator::{generate_svg, generate_svg_advanced};
 use img2svg::vectorizer::vectorize;
+use img2svg::{
+    ConversionOptions, EnhancedOptions, EnhancedOutputFormat, batch_convert_enhanced,
+    batch_convert_to_pdf, convert, convert_enhanced, convert_enhanced_to_svg_string,
+    convert_to_svg_string, generate_enhanced_svg, vectorize_enhanced, write_enhanced_eps,
+    write_enhanced_pdf, write_enhanced_svg, write_multi_page_pdf,
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -213,7 +213,11 @@ fn test_various_color_counts() {
         let image_data = load_image(&test_img).expect("Failed to load image");
         let result = quantize_colors(&image_data, num_colors);
 
-        assert!(result.is_ok(), "Failed to quantize with {} colors", num_colors);
+        assert!(
+            result.is_ok(),
+            "Failed to quantize with {} colors",
+            num_colors
+        );
 
         let quantized = result.unwrap();
         assert_eq!(quantized.width, 40);
@@ -233,7 +237,11 @@ fn test_smoothing_levels() {
 
     for &smooth_level in &[0, 1, 3, 5, 10] {
         let result = vectorize(&image_data, 4, 0.1, smooth_level, false);
-        assert!(result.is_ok(), "Failed to vectorize with smooth level {}", smooth_level);
+        assert!(
+            result.is_ok(),
+            "Failed to vectorize with smooth level {}",
+            smooth_level
+        );
     }
 
     // Cleanup
@@ -292,6 +300,34 @@ fn test_enhanced_pipeline_checkerboard() {
 }
 
 #[test]
+fn test_enhanced_pipeline_watershed_segmentation() {
+    let test_img = PathBuf::from("/tmp/img2svg_watershed.png");
+    let test_svg = PathBuf::from("/tmp/img2svg_watershed.svg");
+
+    create_test_png(&test_img, 48, 48, "checkerboard");
+
+    let image_data = load_image(&test_img).expect("load");
+    let opts = EnhancedOptions {
+        num_colors: 4,
+        preprocess: false,
+        segmentation: img2svg::SegmentationMode::Watershed,
+        ..Default::default()
+    };
+    let data = vectorize_enhanced(&image_data, &opts).expect("vectorize_enhanced");
+    assert_eq!(data.width, 48);
+    assert_eq!(data.height, 48);
+    assert!(!data.paths.is_empty());
+
+    write_enhanced_svg(&data, &test_svg).expect("write_enhanced_svg");
+    let svg = fs::read_to_string(&test_svg).expect("read svg");
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("</svg>"));
+
+    let _ = fs::remove_file(&test_img);
+    let _ = fs::remove_file(&test_svg);
+}
+
+#[test]
 fn test_generate_enhanced_svg_string() {
     let test_img = PathBuf::from("/tmp/img2svg_enhanced_string.png");
     create_test_png(&test_img, 32, 32, "solid");
@@ -321,7 +357,10 @@ fn test_coordinate_precision_end_to_end() {
         let mut max = 0;
         for attr in svg.split("d=\"").skip(1) {
             let d = attr.split('"').next().unwrap_or("");
-            for token in d.split(['M', 'L', 'C', 'Z', ' ', ',']).filter(|t| !t.is_empty()) {
+            for token in d
+                .split(['M', 'L', 'C', 'Z', ' ', ','])
+                .filter(|t| !t.is_empty())
+            {
                 if let Some(dot) = token.find('.') {
                     max = max.max(token.len() - dot - 1);
                 }
@@ -348,10 +387,16 @@ fn test_coordinate_precision_end_to_end() {
 
     let svg3 = img2svg::generate_enhanced_svg_prec(&data, 3);
     assert!(max_decimals(&svg3) <= 3, "precision 3 violated");
-    assert!(svg3.len() >= svg1.len(), "higher precision should not shrink output");
+    assert!(
+        svg3.len() >= svg1.len(),
+        "higher precision should not shrink output"
+    );
 
     // Default writer matches the historical 2-decimal behavior.
-    assert_eq!(generate_enhanced_svg(&data), img2svg::generate_enhanced_svg_prec(&data, 2));
+    assert_eq!(
+        generate_enhanced_svg(&data),
+        img2svg::generate_enhanced_svg_prec(&data, 2)
+    );
 
     // File writer honors coordinate_precision for SVG output.
     let out1 = PathBuf::from("/tmp/img2svg_precision_p1.svg");
@@ -369,10 +414,33 @@ fn test_coordinate_precision_end_to_end() {
     .expect("write precision 1");
     let file1 = fs::read_to_string(&out1).expect("read p1 svg");
     assert!(file1.contains("d=\""), "expected path data in file SVG");
-    assert!(max_decimals(&file1) <= 1, "file output precision 1 violated");
+    assert!(
+        max_decimals(&file1) <= 1,
+        "file output precision 1 violated"
+    );
 
     let _ = fs::remove_file(&test_img);
     let _ = fs::remove_file(&out1);
+}
+
+#[test]
+fn test_seeded_pipeline_is_deterministic() {
+    let test_img = PathBuf::from("/tmp/img2svg_seed.png");
+    create_test_png(&test_img, 48, 48, "gradient");
+
+    let image_data = load_image(&test_img).expect("load");
+    let opts = EnhancedOptions {
+        num_colors: 8,
+        preprocess: false,
+        seed: Some(42),
+        ..Default::default()
+    };
+    let svg_a = convert_enhanced_to_svg_string(&image_data, &opts).expect("convert a");
+    let svg_b = convert_enhanced_to_svg_string(&image_data, &opts).expect("convert b");
+    assert!(svg_a.contains("<svg"));
+    assert_eq!(svg_a, svg_b, "same seed must produce identical SVG");
+
+    let _ = fs::remove_file(&test_img);
 }
 
 #[test]
@@ -471,7 +539,10 @@ fn test_enhanced_geojson_export() {
     create_test_png(&test_img, 40, 40, "circle");
 
     let image = load_image(&test_img).expect("load");
-    let opts = EnhancedOptions { preprocess: false, ..Default::default() };
+    let opts = EnhancedOptions {
+        preprocess: false,
+        ..Default::default()
+    };
     let data = vectorize_enhanced(&image, &opts).expect("vectorize");
     img2svg::write_enhanced_geojson(&data, &test_geojson).expect("write geojson");
 
@@ -490,7 +561,10 @@ fn test_enhanced_dxf_export() {
     create_test_png(&test_img, 40, 40, "circle");
 
     let image = load_image(&test_img).expect("load");
-    let opts = EnhancedOptions { preprocess: false, ..Default::default() };
+    let opts = EnhancedOptions {
+        preprocess: false,
+        ..Default::default()
+    };
     let data = vectorize_enhanced(&image, &opts).expect("vectorize");
     img2svg::write_enhanced_dxf(&data, &test_dxf).expect("write dxf");
 
@@ -510,7 +584,10 @@ fn test_enhanced_gimppath_export() {
     create_test_png(&test_img, 40, 40, "circle");
 
     let image = load_image(&test_img).expect("load");
-    let opts = EnhancedOptions { preprocess: false, ..Default::default() };
+    let opts = EnhancedOptions {
+        preprocess: false,
+        ..Default::default()
+    };
     let data = vectorize_enhanced(&image, &opts).expect("vectorize");
     img2svg::write_enhanced_gimppath(&data, &test_gimppath).expect("write gimppath");
 
@@ -569,8 +646,8 @@ fn test_load_animated_gif() {
     let mut pixel_data: Vec<u8> = Vec::with_capacity(10 * 10 * 4);
     for _ in 0..(10 * 10) {
         pixel_data.push(255); // R
-        pixel_data.push(0);   // G
-        pixel_data.push(0);   // B
+        pixel_data.push(0); // G
+        pixel_data.push(0); // B
         pixel_data.push(255); // A
     }
     image::save_buffer(&test_gif, &pixel_data, 10, 10, image::ColorType::Rgba8)
@@ -607,8 +684,7 @@ fn test_original_and_enhanced_pipelines_same_image() {
         preprocess: false,
         ..Default::default()
     };
-    let enhanced =
-        vectorize_enhanced(&image_data, &enhanced_opts).expect("enhanced vectorize");
+    let enhanced = vectorize_enhanced(&image_data, &enhanced_opts).expect("enhanced vectorize");
     let enhanced_svg = generate_enhanced_svg(&enhanced);
     assert!(enhanced_svg.contains("<svg"));
     assert!(enhanced_svg.contains("viewBox=\"0 0 64 64\""));

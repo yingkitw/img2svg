@@ -1,7 +1,7 @@
 //! EPS and minimal PDF export from vector data.
 
-use crate::bezier_fitter::{bezier_to_svg_path_to, is_linear_curve, BezierCurve};
-use crate::enhanced_vectorizer::{write_enhanced_svg_prec, EnhancedVectorData};
+use crate::bezier_fitter::{BezierCurve, bezier_to_svg_path_to, is_linear_curve};
+use crate::enhanced_vectorizer::{EnhancedVectorData, write_enhanced_svg_prec};
 use crate::image_processor::Result;
 use crate::svg_generator::color_with_alpha;
 use crate::vectorizer::{Point, VectorizedData};
@@ -22,7 +22,12 @@ fn write_eps_header<W: Write>(writer: &mut W, width: u32, height: u32) -> Result
     Ok(())
 }
 
-fn points_to_eps_path<W: Write>(writer: &mut W, points: &[Point], closed: bool, height: u32) -> Result<()> {
+fn points_to_eps_path<W: Write>(
+    writer: &mut W,
+    points: &[Point],
+    closed: bool,
+    height: u32,
+) -> Result<()> {
     if points.is_empty() {
         return Ok(());
     }
@@ -41,7 +46,12 @@ fn points_to_eps_path<W: Write>(writer: &mut W, points: &[Point], closed: bool, 
     Ok(())
 }
 
-fn curves_to_eps_path<W: Write>(writer: &mut W, curves: &[BezierCurve], closed: bool, height: u32) -> Result<()> {
+fn curves_to_eps_path<W: Write>(
+    writer: &mut W,
+    curves: &[BezierCurve],
+    closed: bool,
+    height: u32,
+) -> Result<()> {
     if curves.is_empty() {
         return Ok(());
     }
@@ -55,7 +65,12 @@ fn curves_to_eps_path<W: Write>(writer: &mut W, curves: &[BezierCurve], closed: 
                 .filter_map(|v| v.parse().ok())
                 .collect();
             if coords.len() >= 2 {
-                writeln!(writer, "{:.2} {:.2} moveto", coords[0], flip_y(coords[1], height))?;
+                writeln!(
+                    writer,
+                    "{:.2} {:.2} moveto",
+                    coords[0],
+                    flip_y(coords[1], height)
+                )?;
             }
         } else if token.starts_with('L') {
             let coords: Vec<f64> = token[1..]
@@ -63,7 +78,12 @@ fn curves_to_eps_path<W: Write>(writer: &mut W, curves: &[BezierCurve], closed: 
                 .filter_map(|v| v.parse().ok())
                 .collect();
             if coords.len() >= 2 {
-                writeln!(writer, "{:.2} {:.2} lineto", coords[0], flip_y(coords[1], height))?;
+                writeln!(
+                    writer,
+                    "{:.2} {:.2} lineto",
+                    coords[0],
+                    flip_y(coords[1], height)
+                )?;
             }
         } else if token == "Z" {
             writeln!(writer, "closepath")?;
@@ -84,18 +104,17 @@ pub fn write_vectorized_eps(data: &VectorizedData, output_path: &Path) -> Result
         "{:.3} {:.3} {:.3} setrgbcolor",
         bg_rgb.0, bg_rgb.1, bg_rgb.2
     )?;
-    writeln!(
-        &mut file,
-        "0 0 {} {} rectfill",
-        data.width,
-        data.height
-    )?;
+    writeln!(&mut file, "0 0 {} {} rectfill", data.width, data.height)?;
     let _ = bg_op;
 
     for curve in &data.curves {
         let (hex, _) = color_with_alpha(curve.color);
         let rgb = parse_hex(&hex);
-        writeln!(&mut file, "{:.3} {:.3} {:.3} setrgbcolor", rgb.0, rgb.1, rgb.2)?;
+        writeln!(
+            &mut file,
+            "{:.3} {:.3} {:.3} setrgbcolor",
+            rgb.0, rgb.1, rgb.2
+        )?;
         for sub in &curve.subpaths {
             points_to_eps_path(&mut file, sub, curve.is_closed, data.height)?;
             writeln!(&mut file, "fill")?;
@@ -122,17 +141,16 @@ pub fn write_enhanced_eps(data: &EnhancedVectorData, output_path: &Path) -> Resu
         "{:.3} {:.3} {:.3} setrgbcolor",
         bg_rgb.0, bg_rgb.1, bg_rgb.2
     )?;
-    writeln!(
-        &mut file,
-        "0 0 {} {} rectfill",
-        data.width,
-        data.height
-    )?;
+    writeln!(&mut file, "0 0 {} {} rectfill", data.width, data.height)?;
 
     for path in &data.paths {
         let (hex, _) = color_with_alpha(path.color);
         let rgb = parse_hex(&hex);
-        writeln!(&mut file, "{:.3} {:.3} {:.3} setrgbcolor", rgb.0, rgb.1, rgb.2)?;
+        writeln!(
+            &mut file,
+            "{:.3} {:.3} {:.3} setrgbcolor",
+            rgb.0, rgb.1, rgb.2
+        )?;
         if path.stroke_only {
             writeln!(&mut file, "1 setlinewidth")?;
         }
@@ -157,12 +175,22 @@ fn write_svg_override_eps<W: Write>(writer: &mut W, svg: &str, height: u32) -> R
         if let Some(rest) = token.strip_prefix('M') {
             let parts: Vec<f64> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
             if parts.len() >= 2 {
-                writeln!(writer, "{:.2} {:.2} moveto", parts[0], flip_y(parts[1], height))?;
+                writeln!(
+                    writer,
+                    "{:.2} {:.2} moveto",
+                    parts[0],
+                    flip_y(parts[1], height)
+                )?;
             }
         } else if let Some(rest) = token.strip_prefix('L') {
             let parts: Vec<f64> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
             if parts.len() >= 2 {
-                writeln!(writer, "{:.2} {:.2} lineto", parts[0], flip_y(parts[1], height))?;
+                writeln!(
+                    writer,
+                    "{:.2} {:.2} lineto",
+                    parts[0],
+                    flip_y(parts[1], height)
+                )?;
             }
         } else if token == "Z" {
             writeln!(writer, "closepath")?;
@@ -443,9 +471,18 @@ mod tests {
             paths: vec![EnhancedPath {
                 curves: vec![BezierCurve {
                     start: Point { x: 1.0, y: 1.0 },
-                    control1: Point { x: 1.0, y: h as f64 - 1.0 },
-                    control2: Point { x: w as f64 - 1.0, y: h as f64 - 1.0 },
-                    end: Point { x: w as f64 - 1.0, y: 1.0 },
+                    control1: Point {
+                        x: 1.0,
+                        y: h as f64 - 1.0,
+                    },
+                    control2: Point {
+                        x: w as f64 - 1.0,
+                        y: h as f64 - 1.0,
+                    },
+                    end: Point {
+                        x: w as f64 - 1.0,
+                        y: 1.0,
+                    },
                 }],
                 color: (200, 30, 30, 255),
                 area: 100,
@@ -476,7 +513,11 @@ mod tests {
 
     #[test]
     fn test_multi_page_pdf_count_and_mediaboxes() {
-        let pages = vec![sample_page(10, 20), sample_page(30, 40), sample_page(50, 60)];
+        let pages = vec![
+            sample_page(10, 20),
+            sample_page(30, 40),
+            sample_page(50, 60),
+        ];
         let path = std::path::PathBuf::from("/tmp/img2svg_multi.pdf");
         write_multi_page_pdf(&pages, &path).unwrap();
         let s = std::fs::read_to_string(&path).unwrap();
